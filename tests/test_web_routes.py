@@ -58,7 +58,8 @@ def test_web_ui_masks_secrets_and_preserves_blank_passwords(tmp_path: Path, monk
                 "mqtt_password": "",
                 "mqtt_prefix": "sector",
                 "discovery_prefix": "homeassistant",
-                "poll_interval": "120",
+                "poll_interval": "30",
+                "sensor_poll_interval": "900",
                 "rate_limit_strategy": "wait_next_hour",
             },
         )
@@ -68,7 +69,8 @@ def test_web_ui_masks_secrets_and_preserves_blank_passwords(tmp_path: Path, monk
         assert test_cfg.data["panel_code"] == "4321"
         assert test_cfg.data["mqtt_password"] == "mqtt-hidden-pass"
         assert test_cfg.data["token"] == "secret-bearer-jwt"
-        assert test_cfg.data["poll_interval"] == 120
+        assert test_cfg.data["poll_interval"] == 30
+        assert test_cfg.data["sensor_poll_interval"] == 900
 
         # Explicit clear_panel_code clears only panel_code
         clear_res = client.post(
@@ -96,5 +98,8 @@ def test_web_ui_masks_secrets_and_preserves_blank_passwords(tmp_path: Path, monk
 
         status_res = client.get("/api/status")
         assert status_res.status_code == 200
-        assert "state" in status_res.json()
-        assert "sensors" in status_res.json()
+        status_json = status_res.json()
+        assert "state" in status_json
+        assert "sensors" in status_json
+        assert "changed_by" in status_json
+        assert "last_sensor_update" in status_json

@@ -124,3 +124,73 @@ async def test_bridge_short_circuits_on_rate_limit_and_saves_next_retry(tmp_path
     reloaded = StateManager(state_file)
     assert isinstance(reloaded.data["latest_data"]["next_retry"], int)
     assert reloaded.data["latest_data"]["next_retry"] > 0
+
+
+def test_mqtt_publishes_changed_by_attributes_and_last_user(tmp_path: Path):
+    cfg = _make_config(tmp_path)
+    handler = MqttHandler(cfg)
+    handler.client = MagicMock()
+
+    handler.publish_discovery(force=True)
+    disc_topics = [call.args[0] for call in handler.client.publish.call_args_list]
+    assert "homeassistant/sensor/sa_999_last_user/config" in disc_topics
+
+    handler.client.publish.reset_mock()
+    handler.publish_state("armed", changed_by="Alice", channel="Tag", event_time="08:30")
+
+    published = {call.args[0]: call.args[1] for call in handler.client.publish.call_args_list}
+    assert published["sector/999/state"] == "armed_away"
+    assert published["sector/999/last_user"] == "Alice"
+    attrs = json.loads(published["sector/999/attributes"])
+    assert attrs == {
+        "changed_by": "Alice",
+        "channel": "Tag",
+        "event_time": "08:30",
+        "raw_state": "armed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_bridge_tiered_polling_skips_sensors_until_interval_or_force(tmp_path: Path):
+    cfg = _make_config(tmp_path)
+    cfg.data["poll_interval"] = 20
+    cfg.data["sensor_poll_interval"] = 600
+    cfg.save()
+
+    state_mgr = StateManager(tmp_path / "state.json")
+    mqtt = MagicMock(spec=MqttHandler)
+    bridge = BridgeController(cfg, state_mgr, mqtt)
+
+    fake_api = MagicMock()
+    fake_api.access_token = "valid-token"
+    fake_api.consume_request_count = MagicMock(return_value=1)
+    fake_api.reset_endpoint_cache = MagicMock()
+    fake_api.get_logs = AsyncMock(
+        return_value=[{"EventType": "armed", "User": "Daniel", "Channel": "App", "Time": "10:15"}]
+    )
+    fake_api.get_temperatures = AsyncMock(
+        return_value=[{"SerialNo": "S1", "Label": "Kitchen", "Temperature": 21.0}]
+    )
+    fake_api.get_humidity = AsyncMock(return_value=[])
+    bridge.sector_api = fake_api
+
+    # Poll #1 (initial): polls BOTH logs and sensors
+    res1 = await bridge._run_single_poll()
+    assert res1 == "CONNECTED"
+    assert bridge.latest_data["changed_by"] == "Daniel"
+    assert bridge.latest_data["changed_channel"] == "App"
+    assert fake_api.get_logs.await_count == 1
+    assert fake_api.get_temperatures.await_count == 1
+
+    # Poll #2 (immediately after, <600s elapsed): polls ONLY logs (skips sensors)
+    res2 = await bridge._run_single_poll()
+    assert res2 == "CONNECTED"
+    assert fake_api.get_logs.await_count == 2
+    assert fake_api.get_temperatures.await_count == 1
+
+    # Poll #3 (Force Update requested): refreshes both logs AND sensors immediately
+    bridge.request_force_update()
+    res3 = await bridge._run_single_poll()
+    assert res3 == "CONNECTED"
+    assert fake_api.get_logs.await_count == 3
+    assert fake_api.get_temperatures.await_count == 2

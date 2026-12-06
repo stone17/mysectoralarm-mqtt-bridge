@@ -69,7 +69,7 @@
                         {{ 'MQTT Online' if mqtt_connected else 'MQTT Disconnected' }}
                     </span>
                     <span class="poll-stats">
-                        Polls — Hour: <strong id="polls-hour">{{ state_mgr.polls_hour | default(0) }} / {{ state_mgr.estimated_rate_limit | default('?') }}</strong>
+                        API Calls — Hour: <strong id="polls-hour">{{ state_mgr.polls_hour | default(0) }} / {{ state_mgr.estimated_rate_limit | default('?') }}</strong>
                         &nbsp;|&nbsp; Day: <strong id="polls-day">{{ state_mgr.polls_day | default(0) }}</strong>
                     </span>
                 </div>
@@ -145,10 +145,15 @@
                         <div>
                             <div class="muted">Alarm State</div>
                             <div id="alarm-status-text" class="alarm-state-value">{{ data.status }}</div>
+                            {% set has_actor = data.get('changed_by') or data.get('changed_channel') or data.get('changed_time') %}
+                            <div id="alarm-changed-by" class="alarm-meta {{ '' if has_actor else 'hidden' }}">
+                                👤 {{ data.get('changed_by') or 'System' }}{% if data.get('changed_channel') %} via {{ data.get('changed_channel') }}{% endif %}{% if data.get('changed_time') %} • {{ data.get('changed_time') }}{% endif %}
+                            </div>
                         </div>
                         <div class="muted" style="text-align: right;">
-                            <div>Last Update: <strong id="last-update-time" data-ts="{{ data.last_update or '' }}">—</strong></div>
-                            <div>Next Poll: <strong class="next-retry-time" data-ts="{{ data.next_retry or '' }}">—</strong></div>
+                            <div>Alarm Check: <strong id="last-update-time" data-ts="{{ data.last_update or '' }}">—</strong></div>
+                            <div>Sensor Sync: <strong id="last-sensor-time" data-ts="{{ data.last_sensor_update or '' }}">—</strong></div>
+                            <div>Next Check: <strong class="next-retry-time" data-ts="{{ data.next_retry or '' }}">—</strong></div>
                         </div>
                     </div>
                 </div>
@@ -231,9 +236,16 @@
                                     </label>
                                 </div>
                                 <div class="field-group">
-                                    <label for="input-poll-interval">Polling Interval (Seconds)</label>
+                                    <label for="input-poll-interval">Alarm Status Interval (Seconds)</label>
                                     <input id="input-poll-interval" type="number" name="poll_interval" class="form-input" value="{{ config.poll_interval }}" min="10" required>
+                                    <span class="field-hint">Fast check for alarm state &amp; who armed/disarmed (1 API call per check, e.g. 30s).</span>
                                 </div>
+                                <div class="field-group">
+                                    <label for="input-sensor-interval">Sensor Polling Interval (Seconds)</label>
+                                    <input id="input-sensor-interval" type="number" name="sensor_poll_interval" class="form-input" value="{{ config.sensor_poll_interval | default(600) }}" min="0" required>
+                                    <span class="field-hint">Slower check for temperatures, humidity &amp; battery (e.g. 600 = 10 min, 0 = disable).</span>
+                                </div>
+                                <div id="api-budget-estimate" class="budget-pill"></div>
                                 <div class="field-group">
                                     <label for="input-rate-strategy">Rate Limit Strategy</label>
                                     <select id="input-rate-strategy" name="rate_limit_strategy" class="form-select">

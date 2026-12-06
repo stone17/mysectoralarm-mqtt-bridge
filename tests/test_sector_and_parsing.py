@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.backend.bridge import extract_alarm_status, parse_sensors
+from app.backend.bridge import extract_alarm_details, extract_alarm_status, parse_sensors
 from app.backend.logging_handler import memory_handler
 from app.backend.sector_client import RateLimitedError, SectorAlarmAPI, UnauthorizedError
 
@@ -22,6 +22,20 @@ def test_extract_alarm_status_handles_case_and_non_alarm_events():
     assert extract_alarm_status([{"EventType": "plug_on"}], panel_status={"Status": 3}) == "armed"
     assert extract_alarm_status([], panel_status={"Status": 2}) == "partialarmed"
     assert extract_alarm_status([], panel_status={"Status": 1}) == "disarmed"
+
+
+def test_extract_alarm_details_returns_who_channel_and_time():
+    logs = [
+        {"EventType": "lock", "User": "SmartLock", "Time": "18:10"},
+        {"EventType": "disarmed", "User": "Daniel", "Channel": "App", "Time": "Today 18:05"},
+    ]
+    details = extract_alarm_details(logs)
+    assert details == {
+        "status": "disarmed",
+        "changed_by": "Daniel",
+        "channel": "App",
+        "event_time": "Today 18:05",
+    }
 
 
 def test_parse_sensors_merges_temp_humidity_and_battery():

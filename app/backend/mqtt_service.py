@@ -232,6 +232,7 @@ class MqttHandler:
             "unique_id": f"sa_panel_{p_id}",
             "command_topic": f"{base}/{p_id}/set",
             "state_topic": f"{base}/{p_id}/state",
+            "json_attributes_topic": f"{base}/{p_id}/attributes",
             "availability_topic": f"{base}/bridge/status",
             "code_arm_required": False,
             "code_disarm_required": False,
@@ -241,6 +242,17 @@ class MqttHandler:
             "device": dev,
         }
         self.client.publish(f"{disc}/alarm_control_panel/sa_{p_id}/config", json.dumps(p_alarm), retain=True)
+
+        p_last_user = {
+            "name": "Sector Alarm Last User",
+            "unique_id": f"sa_panel_{p_id}_last_user",
+            "state_topic": f"{base}/{p_id}/last_user",
+            "json_attributes_topic": f"{base}/{p_id}/attributes",
+            "availability_topic": f"{base}/bridge/status",
+            "icon": "mdi:shield-account",
+            "device": dev,
+        }
+        self.client.publish(f"{disc}/sensor/sa_{p_id}_last_user/config", json.dumps(p_last_user), retain=True)
 
         p_switch = {
             "name": "Sector Alarm Toggle",
@@ -357,7 +369,13 @@ class MqttHandler:
             sensor_entry["humidity"] = val
         self.publish_sensors([sensor_entry])
 
-    def publish_state(self, state: str) -> None:
+    def publish_state(
+        self,
+        state: str,
+        changed_by: str = "",
+        channel: str = "",
+        event_time: str = "",
+    ) -> None:
         p_id = str(self.cfg.data.get("panel_id") or "").strip()
         if not p_id:
             return
@@ -373,4 +391,19 @@ class MqttHandler:
 
         sw_state = "ON" if state in ("armed", "partialarmed") else "OFF"
         self.client.publish(f"{base}/{p_id}/state_switch", sw_state, retain=True)
-        _LOGGER.debug(f"Published State: Panel={ha_state}, Switch={sw_state}")
+
+        attrs = {
+            "changed_by": changed_by or None,
+            "channel": channel or None,
+            "event_time": event_time or None,
+            "raw_state": state,
+        }
+        self.client.publish(f"{base}/{p_id}/attributes", json.dumps(attrs), retain=True)
+        self.client.publish(
+            f"{base}/{p_id}/last_user",
+            changed_by if changed_by else "Unknown",
+            retain=True,
+        )
+        _LOGGER.debug(
+            f"Published State: Panel={ha_state}, Switch={sw_state}, User={changed_by or 'Unknown'}"
+        )

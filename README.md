@@ -6,8 +6,9 @@ It includes a responsive **Web Dashboard** for configuration, live status monito
 
 ## ✨ Features
 
-* **Real-time Status & Sensors**: Polls alarm state, temperature, humidity, and sensor battery status.
-* **MQTT Auto-Discovery**: Automatically registers Home Assistant entities for the Alarm Control Panel, Toggle Switch, Force Update button, Temperature/Humidity sensors, and Low Battery binary sensors.
+* **Real-time Status, User Attribution & Sensors**: Polls alarm state, **who armed/disarmed the house** (`User` + `Channel` such as App, Keypad, or Tag), temperature, humidity, and sensor battery status.
+* **Configurable Tiered Polling**: Separate fast **Alarm Status Interval** (1 API call, e.g. every `20–30s`) and slower **Sensor Polling Interval** (e.g. every `600s` / 10 min, or `0` to disable), with a live hourly API call estimator in Settings.
+* **MQTT Auto-Discovery**: Automatically registers Home Assistant entities for the Alarm Control Panel (including `changed_by` attributes), Last User sensor, Toggle Switch, Force Update button, Temperature/Humidity sensors, and Low Battery binary sensors.
 * **Responsive Web Dashboard**: Lean sidebar layout optimized for both desktop and mobile phones, featuring live DOM updates, **Live Logs**, **Raw API Data** inspection, and persistent dismissible error notifications.
 * **Resilient Rate Limiting**: Handles Sector Alarm HTTP 429 rate limits (`wait_next_hour` or `exponential_backoff`), accurately persisting `next_retry` across container restarts.
 * **Manual Overrides**: Force-publish the alarm state to MQTT from the Web UI while rate-limited or offline.
@@ -62,6 +63,8 @@ If you need to force a new login/SMS challenge, use the **Trigger 2FA SMS** butt
 | :--- | :--- | :--- |
 | `sector/<panel_id>/state` | `armed_away`, `armed_home`, `disarmed` | Current alarm state |
 | `sector/<panel_id>/set` | `ARM_AWAY`, `ARM_HOME`, `DISARM` | Command to change alarm state |
+| `sector/<panel_id>/last_user` | `Daniel`, `Unknown` | User who last armed/disarmed the panel |
+| `sector/<panel_id>/attributes` | `{"changed_by": "Daniel", "channel": "App", "event_time": "..."}` | Panel event metadata (`json_attributes_topic`) |
 | `sector/<panel_id>/state_switch` | `ON`, `OFF` | Simple switch state |
 | `sector/<panel_id>/set_switch` | `ON`, `OFF` | Simple switch command (`ON`=Arm Away, `OFF`=Disarm) |
 | `sector/sensor/<serial>/state` | `{"temperature": 21.5, "humidity": 45, "low_battery": false}` | Combined sensor telemetry |

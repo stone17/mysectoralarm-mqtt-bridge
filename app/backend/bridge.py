@@ -11,42 +11,103 @@ from app.backend.storage import ConfigManager, StateManager
 _LOGGER = logging.getLogger("SectorBridge")
 
 
+def extract_alarm_details(
+    logs: Any,
+    panel_status: Optional[dict[str, Any]] = None,
+    fallback_status: str = "Unknown",
+    fallback_details: Optional[dict[str, str]] = None,
+) -> dict[str, str]:
+    """
+    Determines alarm state ("armed", "partialarmed", "disarmed") and who triggered it:
+    1. Scans log entries in reverse-chronological order for the latest arm/disarm event,
+       extracting User, Channel (App/Keypad/Tag), and Time.
+    2. Falls back to GetPanelStatus fields ("Status" / "ArmedStatus") if available.
+    3. Otherwise preserves the previous known status and details.
+    """
+    prev = fallback_details or {}
+    if isinstance(logs, list):
+        for entry in logs:
+            if not isinstance(entry, dict):
+                continue
+            ev = str(
+                entry.get("EventType")
+                or entry.get("eventType")
+                or entry.get("Message")
+                or ""
+            ).strip().lower()
+            if not ev:
+                continue
+
+            matched_status: Optional[str] = None
+            if "disarm" in ev:
+                matched_status = "disarmed"
+            elif "partial" in ev:
+                matched_status = "partialarmed"
+            elif "arm" in ev:
+                matched_status = "armed"
+
+            if matched_status:
+                user = str(
+                    entry.get("User")
+                    or entry.get("UserName")
+                    or entry.get("user")
+                    or entry.get("userName")
+                    or ""
+                ).strip()
+                channel = str(
+                    entry.get("Channel")
+                    or entry.get("channel")
+                    or entry.get("AccessMethod")
+                    or ""
+                ).strip()
+                ev_time = str(
+                    entry.get("Time")
+                    or entry.get("time")
+                    or entry.get("Timestamp")
+                    or ""
+                ).strip()
+                return {
+                    "status": matched_status,
+                    "changed_by": user,
+                    "channel": channel,
+                    "event_time": ev_time,
+                }
+
+    if isinstance(panel_status, dict):
+        raw_status = panel_status.get("Status", panel_status.get("ArmedStatus"))
+        resolved: Optional[str] = None
+        if raw_status in (1, "1") or str(raw_status).strip().lower() == "disarmed":
+            resolved = "disarmed"
+        elif raw_status in (2, "2") or "partial" in str(raw_status).strip().lower():
+            resolved = "partialarmed"
+        elif raw_status in (3, "3") or str(raw_status).strip().lower() in ("armed", "total"):
+            resolved = "armed"
+
+        if resolved:
+            if resolved == fallback_status:
+                return {
+                    "status": resolved,
+                    "changed_by": prev.get("changed_by", ""),
+                    "channel": prev.get("channel", ""),
+                    "event_time": prev.get("event_time", ""),
+                }
+            return {"status": resolved, "changed_by": "", "channel": "", "event_time": ""}
+
+    return {
+        "status": fallback_status,
+        "changed_by": prev.get("changed_by", ""),
+        "channel": prev.get("channel", ""),
+        "event_time": prev.get("event_time", ""),
+    }
+
+
 def extract_alarm_status(
     logs: Any,
     panel_status: Optional[dict[str, Any]] = None,
     fallback: str = "Unknown",
 ) -> str:
-    """
-    Determines alarm state ("armed", "partialarmed", "disarmed") safely:
-    1. Scans log entries in chronological reverse order for the latest arm/disarm event
-       (case-insensitive, ignoring unrelated lock/plug/system log events).
-    2. Falls back to GetPanelStatus fields ("Status" / "ArmedStatus") if available.
-    3. Otherwise preserves the previous known status instead of falsely reporting "disarmed".
-    """
-    if isinstance(logs, list):
-        for entry in logs:
-            if not isinstance(entry, dict):
-                continue
-            ev = str(entry.get("EventType") or entry.get("eventType") or "").strip().lower()
-            if not ev:
-                continue
-            if "disarm" in ev:
-                return "disarmed"
-            if "partial" in ev:
-                return "partialarmed"
-            if "arm" in ev:
-                return "armed"
-
-    if isinstance(panel_status, dict):
-        raw_status = panel_status.get("Status", panel_status.get("ArmedStatus"))
-        if raw_status in (1, "1") or str(raw_status).strip().lower() == "disarmed":
-            return "disarmed"
-        if raw_status in (2, "2") or "partial" in str(raw_status).strip().lower():
-            return "partialarmed"
-        if raw_status in (3, "3") or str(raw_status).strip().lower() in ("armed", "total"):
-            return "armed"
-
-    return fallback
+    """Backwards-compatible helper returning only the normalized alarm status string."""
+    return extract_alarm_details(logs, panel_status=panel_status, fallback_status=fallback)["status"]
 
 
 def _extract_component_list(data: Any) -> list[dict[str, Any]]:
@@ -142,7 +203,12 @@ class BridgeController:
         """Called when MQTT connects so Home Assistant receives current cached state immediately."""
         status = self.latest_data.get("status")
         if status and status != "Unknown":
-            self.mqtt.publish_state(status)
+            self.mqtt.publish_state(
+                status,
+                changed_by=str(self.latest_data.get("changed_by") or ""),
+                channel=str(self.latest_data.get("changed_channel") or ""),
+                event_time=str(self.latest_data.get("changed_time") or ""),
+            )
         sensors = self.latest_data.get("sensors")
         if isinstance(sensors, list) and sensors:
             self.mqtt.publish_sensors(sensors)
@@ -192,10 +258,19 @@ class BridgeController:
         if status not in ("armed", "partialarmed", "disarmed"):
             return False
         _LOGGER.info(f"Manual override of alarm status to: {status}")
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.latest_data["status"] = status
+        self.latest_data["changed_by"] = "Manual Override"
+        self.latest_data["changed_channel"] = "Web UI"
+        self.latest_data["changed_time"] = now_str
         self.latest_data["last_update"] = int(time.time() * 1000)
         self.state_mgr.save()
-        self.mqtt.publish_state(status)
+        self.mqtt.publish_state(
+            status,
+            changed_by="Manual Override",
+            channel="Web UI",
+            event_time=now_str,
+        )
         return True
 
     def _ensure_api_locked(self) -> SectorAlarmAPI:
@@ -233,10 +308,19 @@ class BridgeController:
                 optimistic_map = {"Total": "armed", "Partial": "partialarmed", "Disarm": "disarmed"}
                 new_status = optimistic_map.get(mode)
                 if new_status:
+                    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     self.latest_data["status"] = new_status
+                    self.latest_data["changed_by"] = "MQTT"
+                    self.latest_data["changed_channel"] = "Automation"
+                    self.latest_data["changed_time"] = now_str
                     self.latest_data["last_update"] = int(time.time() * 1000)
                     self.state_mgr.save()
-                    self.mqtt.publish_state(new_status)
+                    self.mqtt.publish_state(
+                        new_status,
+                        changed_by="MQTT",
+                        channel="Automation",
+                        event_time=now_str,
+                    )
 
                 self.wakeup_event.set()
             except RateLimitedError:
@@ -319,7 +403,7 @@ class BridgeController:
 
         self.wakeup_event.set()
 
-    def _increment_poll_counters(self) -> None:
+    def _increment_poll_counters(self, request_count: int = 1) -> None:
         now_dt = datetime.datetime.now()
         current_hour_str = now_dt.strftime("%Y-%m-%d %H")
         current_day_str = now_dt.strftime("%Y-%m-%d")
@@ -331,9 +415,21 @@ class BridgeController:
             self.state_mgr.data["current_day"] = current_day_str
             self.state_mgr.data["polls_day"] = 0
 
-        self.state_mgr.data["polls_hour"] = int(self.state_mgr.data.get("polls_hour", 0)) + 1
-        self.state_mgr.data["polls_day"] = int(self.state_mgr.data.get("polls_day", 0)) + 1
+        delta = max(1, int(request_count))
+        self.state_mgr.data["polls_hour"] = int(self.state_mgr.data.get("polls_hour", 0)) + delta
+        self.state_mgr.data["polls_day"] = int(self.state_mgr.data.get("polls_day", 0)) + delta
         self.state_mgr.data["last_poll_try"] = int(time.time() * 1000)
+
+    def _should_poll_sensors(self, now_ms: int, force_sensors: bool) -> bool:
+        sensor_interval = int(self.cfg.data.get("sensor_poll_interval", 600))
+        if sensor_interval <= 0:
+            return False
+        if force_sensors:
+            return True
+        last_sensor_ms = int(self.state_mgr.data.get("last_sensor_poll") or 0)
+        if last_sensor_ms <= 0:
+            return True
+        return (now_ms - last_sensor_ms) >= (sensor_interval * 1000)
 
     async def _wait_or_wakeup(self, timeout_seconds: Optional[float]) -> None:
         try:
@@ -350,33 +446,41 @@ class BridgeController:
         """Executes one authenticated poll cycle under _api_lock. Returns resulting system_state."""
         async with self._api_lock:
             api = self._ensure_api_locked()
-            if self._manual_force_requested:
+            force_this_cycle = self._manual_force_requested
+            if force_this_cycle:
                 api.reset_endpoint_cache()
                 self._manual_force_requested = False
 
-            self._increment_poll_counters()
+            consume_fn = getattr(api, "consume_request_count", None)
+            if callable(consume_fn):
+                consume_fn()
+
             self.latest_data["next_retry"] = None
-            self.state_mgr.save()
 
-            # 1. Authenticate only if we do not already hold an access token
-            if not api.access_token:
-                login_res = await api.login(force=False)
-                if login_res == "SUCCESS":
-                    self.cfg.data["token"] = api.access_token or ""
-                    self.cfg.save()
-                    self.mqtt.publish_discovery()
-                elif login_res == "2FA_REQUIRED":
-                    _LOGGER.warning("Polling paused: 2FA verification required.")
-                    return "WAITING_2FA"
-                elif login_res == "RATE_LIMITED":
-                    self.record_error("Sector Alarm API rate limit reached during login.")
-                    return "RATE_LIMITED"
-                else:
-                    self.record_error(api.last_error or "Failed to log in to Sector Alarm.")
-                    return "ERROR"
+            def _finalize_counters() -> None:
+                raw_cnt = consume_fn() if callable(consume_fn) else 1
+                req_cnt = raw_cnt if isinstance(raw_cnt, int) and raw_cnt >= 1 else 1
+                self._increment_poll_counters(req_cnt)
 
-            # 2. Fetch logs (re-authenticating once on HTTP 401/403 token expiry)
             try:
+                # 1. Authenticate only if we do not already hold an access token
+                if not api.access_token:
+                    login_res = await api.login(force=False)
+                    if login_res == "SUCCESS":
+                        self.cfg.data["token"] = api.access_token or ""
+                        self.cfg.save()
+                        self.mqtt.publish_discovery()
+                    elif login_res == "2FA_REQUIRED":
+                        _LOGGER.warning("Polling paused: 2FA verification required.")
+                        return "WAITING_2FA"
+                    elif login_res == "RATE_LIMITED":
+                        self.record_error("Sector Alarm API rate limit reached during login.")
+                        return "RATE_LIMITED"
+                    else:
+                        self.record_error(api.last_error or "Failed to log in to Sector Alarm.")
+                        return "ERROR"
+
+                # 2. Fast Tier: Always fetch logs for alarm status + who armed/disarmed
                 try:
                     logs = await api.get_logs()
                 except UnauthorizedError:
@@ -401,46 +505,82 @@ class BridgeController:
 
                 if logs is not None:
                     prev_status = str(self.latest_data.get("status") or "Unknown")
-                    panel_status = api.last_panel_status
-                    if isinstance(logs, list):
-                        status = extract_alarm_status(logs, panel_status=panel_status, fallback=prev_status)
-                        if status == "Unknown":
-                            # No arm/disarm events in recent logs; query GetPanelStatus once as fallback
-                            panel_status = await api.get_panel_status()
-                            status = extract_alarm_status(logs, panel_status=panel_status, fallback="disarmed")
-                    else:
-                        status = prev_status
+                    prev_details = {
+                        "changed_by": str(self.latest_data.get("changed_by") or ""),
+                        "channel": str(self.latest_data.get("changed_channel") or ""),
+                        "event_time": str(self.latest_data.get("changed_time") or ""),
+                    }
+                    panel_status = api.last_panel_status if isinstance(getattr(api, "last_panel_status", None), dict) else None
 
-                    self.latest_data["status"] = status
+                    if isinstance(logs, list):
+                        details = extract_alarm_details(
+                            logs,
+                            panel_status=panel_status,
+                            fallback_status=prev_status,
+                            fallback_details=prev_details,
+                        )
+                        if details["status"] == "Unknown":
+                            panel_status = await api.get_panel_status()
+                            details = extract_alarm_details(
+                                logs,
+                                panel_status=panel_status if isinstance(panel_status, dict) else None,
+                                fallback_status="disarmed",
+                                fallback_details=prev_details,
+                            )
+                    else:
+                        details = {
+                            "status": prev_status,
+                            "changed_by": prev_details["changed_by"],
+                            "channel": prev_details["channel"],
+                            "event_time": prev_details["event_time"],
+                        }
+
+                    self.latest_data["status"] = details["status"]
+                    self.latest_data["changed_by"] = details["changed_by"]
+                    self.latest_data["changed_channel"] = details["channel"]
+                    self.latest_data["changed_time"] = details["event_time"]
                     self.latest_data["raw_logs"] = logs
                     self.mqtt.publish_discovery()
-                    self.mqtt.publish_state(status)
-
-                # 3. Fetch temperature & humidity sensors (short-circuiting immediately on 429)
-                temps = await api.get_temperatures()
-                hums = await api.get_humidity()
-
-                if temps is not None:
-                    self.latest_data["raw_temps"] = temps
-                if hums is not None:
-                    self.latest_data["raw_hums"] = hums
-
-                if temps is not None or hums is not None:
-                    parsed_sensors = parse_sensors(
-                        temps if temps is not None else self.latest_data.get("raw_temps"),
-                        hums if hums is not None else self.latest_data.get("raw_hums"),
+                    self.mqtt.publish_state(
+                        details["status"],
+                        changed_by=details["changed_by"],
+                        channel=details["channel"],
+                        event_time=details["event_time"],
                     )
-                    self.latest_data["sensors"] = parsed_sensors
-                    self.mqtt.publish_sensors(parsed_sensors)
 
-                if logs is None and temps is None and hums is None:
-                    self.record_error(api.last_error or "All Sector Alarm data requests failed.")
+                # 3. Slow Tier: Fetch temperature & humidity sensors only when sensor_poll_interval elapses
+                now_ms = int(time.time() * 1000)
+                temps: Any = None
+                hums: Any = None
+                polled_sensors = False
+
+                if self._should_poll_sensors(now_ms, force_sensors=force_this_cycle):
+                    polled_sensors = True
+                    temps = await api.get_temperatures()
+                    hums = await api.get_humidity()
+
+                    if temps is not None:
+                        self.latest_data["raw_temps"] = temps
+                    if hums is not None:
+                        self.latest_data["raw_hums"] = hums
+
+                    if temps is not None or hums is not None:
+                        parsed_sensors = parse_sensors(
+                            temps if temps is not None else self.latest_data.get("raw_temps"),
+                            hums if hums is not None else self.latest_data.get("raw_hums"),
+                        )
+                        self.latest_data["sensors"] = parsed_sensors
+                        self.state_mgr.data["last_sensor_poll"] = now_ms
+                        self.latest_data["last_sensor_update"] = now_ms
+                        self.mqtt.publish_sensors(parsed_sensors)
+
+                if logs is None and (not polled_sensors or (temps is None and hums is None)):
+                    self.record_error(api.last_error or "Sector Alarm status request failed.")
                     return "ERROR"
 
-                self.latest_data["last_update"] = int(time.time() * 1000)
+                self.latest_data["last_update"] = now_ms
                 self.state_mgr.data["backoff_multiplier"] = 1
                 self.clear_error()
-                self.state_mgr.save()
                 return "CONNECTED"
 
             except RateLimitedError:
@@ -450,6 +590,9 @@ class BridgeController:
                 _LOGGER.error(f"Unexpected poll error: {exc}")
                 self.record_error(f"Polling error: {exc}")
                 return "ERROR"
+            finally:
+                _finalize_counters()
+                self.state_mgr.save()
 
     async def poll_loop(self) -> None:
         first_run = True

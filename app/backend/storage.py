@@ -141,12 +141,17 @@ class StateManager(BaseFileStore):
         self.data = {
             "latest_data": {
                 "status": "Unknown",
+                "changed_by": "",
+                "changed_channel": "",
+                "changed_time": "",
                 "sensors": [],
                 "temps": [],
                 "humidity": [],
                 "last_update": None,
+                "last_sensor_update": None,
                 "next_retry": None,
             },
+            "last_sensor_poll": 0,
             "backoff_multiplier": 1,
             "last_poll_try": 0,
             "polls_hour": 0,
@@ -199,6 +204,7 @@ class ConfigManager(BaseFileStore):
             "mqtt_prefix": os.getenv("MQTT_PREFIX", "sector"),
             "discovery_prefix": os.getenv("DISCOVERY_PREFIX", "homeassistant"),
             "poll_interval": _safe_int(os.getenv("POLL_INTERVAL", 60), 60, minimum=10),
+            "sensor_poll_interval": _safe_int(os.getenv("SENSOR_POLL_INTERVAL", 600), 600, minimum=0),
             "rate_limit_strategy": "wait_next_hour",
             "email": "",
             "password": "",
@@ -251,6 +257,8 @@ class ConfigManager(BaseFileStore):
                     needs_reencrypt = True
 
             self.data["poll_interval"] = _safe_int(self.data.get("poll_interval", 60), 60, minimum=10)
+            raw_sensor_int = _safe_int(self.data.get("sensor_poll_interval", 600), 600, minimum=0)
+            self.data["sensor_poll_interval"] = 0 if raw_sensor_int == 0 else max(10, raw_sensor_int)
             self.data["mqtt_port"] = _safe_int(self.data.get("mqtt_port", 1883), 1883, minimum=1)
             self.data["panel_id"] = str(self.data.get("panel_id") or "").strip()
             self.data["mqtt_prefix"] = str(self.data.get("mqtt_prefix") or "sector").strip().strip("/") or "sector"

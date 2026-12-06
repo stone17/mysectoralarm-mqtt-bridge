@@ -61,6 +61,7 @@ class SectorAlarmAPI:
         self._use_v1_temps = False
         self._use_v1_humidity = False
         self._humidity_unsupported = False
+        self._pending_request_count = 0
 
         if token:
             self._update_headers(token)
@@ -79,6 +80,12 @@ class SectorAlarmAPI:
         self._use_v1_temps = False
         self._use_v1_humidity = False
         self._humidity_unsupported = False
+
+    def consume_request_count(self) -> int:
+        """Returns and resets the number of HTTP requests made since last call."""
+        count = self._pending_request_count
+        self._pending_request_count = 0
+        return count
 
     async def ensure_session(self) -> None:
         if self.session is None or self.session.closed:
@@ -121,6 +128,7 @@ class SectorAlarmAPI:
         try:
             _LOGGER.debug(f"POST {url}")
             assert self.session is not None
+            self._pending_request_count += 1
             async with request_timeout(15):
                 async with self.session.post(url, json=payload) as response:
                     _LOGGER.debug(f"Login Response Status: {response.status}")
@@ -183,6 +191,7 @@ class SectorAlarmAPI:
 
         try:
             assert self.session is not None
+            self._pending_request_count += 1
             async with request_timeout(15):
                 async with self.session.post(url, json=payload) as response:
                     _LOGGER.debug(f"Validate 2FA Status: {response.status}")
@@ -315,6 +324,7 @@ class SectorAlarmAPI:
         await self.ensure_session()
         assert self.session is not None
         try:
+            self._pending_request_count += 1
             async with request_timeout(20):
                 req_kwargs: dict[str, Any] = {"headers": self.headers}
                 if payload is not None:

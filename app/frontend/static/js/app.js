@@ -12,6 +12,39 @@
         return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
 
+    function formatChangedBy(changedBy, channel, eventTime) {
+        const who = (changedBy || "").trim();
+        const via = (channel || "").trim();
+        const when = (eventTime || "").trim();
+        if (!who && !via && !when) return "";
+
+        let text = "👤 " + (who || "System");
+        if (via) text += " via " + via;
+        if (when) text += " • " + when;
+        return text;
+    }
+
+    function updateApiBudgetEstimate() {
+        const alarmInput = document.getElementById("input-poll-interval");
+        const sensorInput = document.getElementById("input-sensor-interval");
+        const estimateBox = document.getElementById("api-budget-estimate");
+        if (!alarmInput || !sensorInput || !estimateBox) return;
+
+        const alarmSec = Math.max(10, Number(alarmInput.value) || 60);
+        const rawSensorSec = Number(sensorInput.value);
+        const sensorSec = Number.isNaN(rawSensorSec) ? 600 : (rawSensorSec <= 0 ? 0 : Math.max(10, rawSensorSec));
+
+        const alarmCalls = Math.round(3600 / alarmSec);
+        const sensorCalls = sensorSec > 0 ? Math.max(1, Math.round((3600 / sensorSec) * 2)) : 0;
+        const totalCalls = alarmCalls + sensorCalls;
+
+        estimateBox.textContent =
+            "Estimated API usage: ~" + totalCalls + " calls/hour (" +
+            alarmCalls + " alarm checks" +
+            (sensorSec > 0 ? " + ~" + sensorCalls + " sensor calls" : ", sensors disabled") +
+            ")";
+    }
+
     /* --- Persistent Toast Notifications (Errors never auto-close; always have close X) --- */
     function showToast(message, kind, errorId) {
         if (!message) return;
@@ -265,8 +298,18 @@
             alarmCard.className = "panel " + (payload.alarm_status === "armed" ? "panel-accent-err" : "panel-accent-ok");
         }
 
+        const changedByEl = document.getElementById("alarm-changed-by");
+        if (changedByEl) {
+            const actorText = formatChangedBy(payload.changed_by, payload.changed_channel, payload.changed_time);
+            changedByEl.textContent = actorText;
+            changedByEl.classList.toggle("hidden", !actorText);
+        }
+
         const lastUpdateEl = document.getElementById("last-update-time");
         if (lastUpdateEl) lastUpdateEl.textContent = formatTime(payload.last_update);
+
+        const lastSensorEl = document.getElementById("last-sensor-time");
+        if (lastSensorEl) lastSensorEl.textContent = formatTime(payload.last_sensor_update);
 
         document.querySelectorAll(".next-retry-time").forEach(function (el) {
             el.textContent = formatTime(payload.next_retry);
@@ -410,9 +453,21 @@
         if (lastUpdateEl && lastUpdateEl.dataset.ts) {
             lastUpdateEl.textContent = formatTime(lastUpdateEl.dataset.ts);
         }
+        const lastSensorEl = document.getElementById("last-sensor-time");
+        if (lastSensorEl && lastSensorEl.dataset.ts) {
+            lastSensorEl.textContent = formatTime(lastSensorEl.dataset.ts);
+        }
         document.querySelectorAll(".next-retry-time").forEach(function (el) {
             el.textContent = formatTime(el.dataset.ts);
         });
+
+        const alarmIntervalInput = document.getElementById("input-poll-interval");
+        const sensorIntervalInput = document.getElementById("input-sensor-interval");
+        if (alarmIntervalInput && sensorIntervalInput) {
+            alarmIntervalInput.addEventListener("input", updateApiBudgetEstimate);
+            sensorIntervalInput.addEventListener("input", updateApiBudgetEstimate);
+            updateApiBudgetEstimate();
+        }
 
         const refreshLogsBtn = document.getElementById("refresh-logs-btn");
         if (refreshLogsBtn) refreshLogsBtn.addEventListener("click", fetchLogs);

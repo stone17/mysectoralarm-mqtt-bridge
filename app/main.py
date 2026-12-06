@@ -94,8 +94,12 @@ async def api_status():
             "state": bridge.system_state,
             "mqtt_connected": mqtt_handler.connected,
             "last_update": bridge.latest_data.get("last_update"),
+            "last_sensor_update": bridge.latest_data.get("last_sensor_update"),
             "next_retry": bridge.latest_data.get("next_retry"),
             "alarm_status": bridge.latest_data.get("status", "Unknown"),
+            "changed_by": bridge.latest_data.get("changed_by", ""),
+            "changed_channel": bridge.latest_data.get("changed_channel", ""),
+            "changed_time": bridge.latest_data.get("changed_time", ""),
             "sensors": bridge.latest_data.get("sensors", []),
             "polls_hour": state_mgr.data.get("polls_hour", 0),
             "polls_day": state_mgr.data.get("polls_day", 0),
@@ -127,11 +131,12 @@ async def api_debug_raw(live: bool = Query(False)):
         if not bridge.sector_api or not bridge.sector_api.access_token:
             return JSONResponse({"error": "Not connected to Sector Alarm."}, status_code=400)
         try:
-            bridge._increment_poll_counters()
-            state_mgr.save()
+            bridge.sector_api.consume_request_count()
             logs = await bridge.sector_api.get_logs()
             temps = await bridge.sector_api.get_temperatures()
             hums = await bridge.sector_api.get_humidity()
+            bridge._increment_poll_counters(max(1, bridge.sector_api.consume_request_count()))
+            state_mgr.save()
             return JSONResponse(
                 {
                     "cached": False,
@@ -206,6 +211,7 @@ async def save_config(
     mqtt_prefix: str = Form("sector"),
     discovery_prefix: str = Form(...),
     poll_interval: int = Form(...),
+    sensor_poll_interval: int = Form(600),
     rate_limit_strategy: str = Form("wait_next_hour"),
     clear_mqtt_password: bool = Form(False),
     clear_panel_code: bool = Form(False),
@@ -217,6 +223,8 @@ async def save_config(
     clean_mqtt_prefix = mqtt_prefix.strip().strip("/") or "sector"
     clean_disc_prefix = discovery_prefix.strip().strip("/") or "homeassistant"
     clean_interval = max(10, int(poll_interval))
+    raw_sensor_interval = int(sensor_poll_interval)
+    clean_sensor_interval = 0 if raw_sensor_interval <= 0 else max(10, raw_sensor_interval)
     clean_port = max(1, min(65535, int(mqtt_port)))
     clean_strategy = (
         rate_limit_strategy
@@ -276,6 +284,7 @@ async def save_config(
             "mqtt_prefix": clean_mqtt_prefix,
             "discovery_prefix": clean_disc_prefix,
             "poll_interval": clean_interval,
+            "sensor_poll_interval": clean_sensor_interval,
             "rate_limit_strategy": clean_strategy,
         }
     )
