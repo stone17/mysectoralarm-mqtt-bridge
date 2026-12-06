@@ -1,23 +1,18 @@
 # Sector Alarm MQTT Bridge
 
-A standalone bridge that connects your **Sector Alarm** system to **MQTT**, designed for easy integration with **Home Assistant** or other smart home platforms.
+A standalone bridge that connects your **Sector Alarm** system to **MQTT**, designed for seamless integration with **Home Assistant** and other smart home platforms.
 
-It features a **Web Dashboard** for configuration, status monitoring, and handling Two-Factor Authentication (2FA) challenges.
-
-![Dashboard Preview](https://via.placeholder.com/800x400?text=Sector+Alarm+Bridge+Dashboard)
+It includes a responsive **Web Dashboard** for configuration, live status monitoring, log inspection, and handling Two-Factor Authentication (2FA) challenges without restarting the container.
 
 ## ✨ Features
 
-* **Real-time Status**: Polls alarm state, temperature, and humidity sensors.
-* **MQTT Auto-Discovery**: Automatically creates devices in Home Assistant, including a "Force Update" button.
-* **Advanced Web UI**: Clean interface to view sensors, configure settings, inspect **Live Logs**, and view **Raw API Data**.
-* **Resilient Rate Limiting**: Automatically handles API rate limits using exponential backoff, persisting state across Docker restarts to prevent infinite login loops.
-* **Manual Overrides**: Force update the alarm state manually via the Web UI if the bridge is rate-limited or offline.
-* **Visual Battery Indicators**: Easily spot low battery warnings on your sensors directly in the dashboard.
-* **2FA Support**: 
-    * Handles SMS verification directly via the Web UI.
-    * Supports manual token bypass for complex login scenarios.
-* **Dockerized**: Easy to deploy with Docker Compose (now with correct timezone support).
+* **Real-time Status & Sensors**: Polls alarm state, temperature, humidity, and sensor battery status.
+* **MQTT Auto-Discovery**: Automatically registers Home Assistant entities for the Alarm Control Panel, Toggle Switch, Force Update button, Temperature/Humidity sensors, and Low Battery binary sensors.
+* **Responsive Web Dashboard**: Lean sidebar layout optimized for both desktop and mobile phones, featuring live DOM updates, **Live Logs**, **Raw API Data** inspection, and persistent dismissible error notifications.
+* **Resilient Rate Limiting**: Handles Sector Alarm HTTP 429 rate limits (`wait_next_hour` or `exponential_backoff`), accurately persisting `next_retry` across container restarts.
+* **Manual Overrides**: Force-publish the alarm state to MQTT from the Web UI while rate-limited or offline.
+* **Encrypted Credential Storage**: Encrypts passwords, Panel PIN codes, and bearer tokens at rest using Fernet (`secrets.key`) and masks them in the UI.
+* **2FA Support**: Handles SMS/email verification codes directly in the Web UI, pausing background polls cleanly while waiting for input.
 
 ## 🚀 Quick Start
 
@@ -25,10 +20,8 @@ It features a **Web Dashboard** for configuration, status monitoring, and handli
 Create a `docker-compose.yaml` file:
 
 ```yaml
-version: '3.8'
 services:
   sector-bridge:
-    image: sector-bridge:latest
     build: .
     container_name: sector-bridge
     restart: unless-stopped
@@ -36,59 +29,55 @@ services:
     volumes:
       - ./config:/config
     environment:
-      - MQTT_BROKER=192.168.1.100
+      - TZ=Europe/Stockholm
+      - MQTT_BROKER=192.168.0.100
       - MQTT_PORT=1883
       - CONFIG_PATH=/config/sector_config.yaml
 ```
 
+> **Configuration file compatibility**: Both `sector_config.yaml` and `user_config.yaml` are supported automatically. Existing `/config/sector_config.yaml` and `/config/secrets.key` volumes upgrade in place without losing credentials.
+
 ### 2. Run the Container
 ```bash
-docker-compose up -d --build
+docker compose up -d --build
 ```
 
 ### 3. Configure
 Open your browser and navigate to `http://<YOUR_IP>:8000`.
-1.  Click **⚙️ Settings**.
-2.  Enter your MQTT Broker details.
-3.  Enter your Sector Alarm email, password, and Panel ID.
-4.  Click **Save & Restart**.
+1. Open **⚙️ Settings** in the left navigation panel.
+2. Enter your MQTT Broker details.
+3. Enter your Sector Alarm email, password, Panel ID, and optional Panel PIN code.
+4. Click **Save Settings** (changes apply immediately without restarting the container).
 
 ## 🔐 Two-Factor Authentication (2FA)
-Sector Alarm often requires SMS verification. This bridge handles it gracefully:
+1. **Automatic Trigger**: When Sector Alarm requires verification, the bridge enters `WAITING_2FA`, pauses background polling, and sends an SMS/email code.
+2. **Enter Code**: Submit the 6-digit code in the Dashboard banner.
+3. **Resume**: The bridge encrypts and stores the authorization token and resumes polling immediately.
 
-1.  **Automatic Trigger**: If the logs show `WAITING_2FA` or the UI shows a warning, an SMS has been sent to your phone.
-2.  **Enter Code**: Type the code into the input box on the Web UI.
-3.  **Success**: The system saves the token and resumes polling automatically.
-
-**Troubleshooting 2FA:**
-If you don't receive an SMS, you can use the **Manual Trigger** button in the UI to force a login attempt. If you are already logged in (e.g. recognized IP), the system will simply connect without asking for a code.
-
-## 🏠 Home Assistant Integration
-The bridge publishes **Home Assistant Auto-Discovery** messages. 
-* **Alarm Panel**: Appears as an `alarm_control_panel` entity.
-* **Sensors**: Temperature and Humidity sensors appear as individual entities.
-
-Ensure your Home Assistant MQTT integration has `discovery: true` enabled.
+If you need to force a new login/SMS challenge, use the **Trigger 2FA SMS** button in Settings or on the error banner.
 
 ## 📡 MQTT Topics
-If you want to use this with other systems (Domoticz, OpenHAB, Node-RED), here are the raw topics:
 
 | Topic | Payload | Description |
 | :--- | :--- | :--- |
 | `sector/<panel_id>/state` | `armed_away`, `armed_home`, `disarmed` | Current alarm state |
-| `sector/<panel_id>/set` | `ARM_AWAY`, `ARM_HOME`, `DISARM` | Command to change state |
-| `sector/sensor/<serial>/state` | `{"temperature": 21.5}` | Sensor data |
-| `sector/bridge/force_update` | `UPDATE` | Command to force an immediate poll |
-| `sector/bridge/status` | `online`, `offline` | Bridge availability |
+| `sector/<panel_id>/set` | `ARM_AWAY`, `ARM_HOME`, `DISARM` | Command to change alarm state |
+| `sector/<panel_id>/state_switch` | `ON`, `OFF` | Simple switch state |
+| `sector/<panel_id>/set_switch` | `ON`, `OFF` | Simple switch command (`ON`=Arm Away, `OFF`=Disarm) |
+| `sector/sensor/<serial>/state` | `{"temperature": 21.5, "humidity": 45, "low_battery": false}` | Combined sensor telemetry |
+| `sector/bridge/force_update` | `UPDATE` | Command to schedule an immediate poll |
+| `sector/bridge/status` | `online`, `offline` | Bridge MQTT availability (LWT backed) |
 
-## 🛠️ Development
-To run locally without Docker:
+## 🛠️ Local Development & Testing
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+# Install runtime + test dependencies
+pip install -r requirements-dev.txt
 
-# Run server
+# Run automated unit & regression tests with coverage
+pytest --cov=app
+
+# Run server locally (stores config in ./config/user_config.yaml if /config is not writable)
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 

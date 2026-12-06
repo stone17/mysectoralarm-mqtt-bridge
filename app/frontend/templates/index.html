@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sector Alarm Bridge</title>
+    <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+    <!-- Mobile Top Header (shown on small screens with right 3-bar sidebar toggle) -->
+    <header class="mobile-header">
+        <div class="brand-title">
+            <span>🛡️</span>
+            <span>Sector Alarm Bridge</span>
+        </div>
+        <button type="button" id="mobile-menu-btn" class="icon-btn" aria-label="Toggle navigation menu">☰</button>
+    </header>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+    <div class="app-shell">
+        <!-- Expandable Left Navigation Panel -->
+        <aside id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <div class="brand-title">
+                    <span>🛡️</span>
+                    <span class="brand-text">Sector Bridge</span>
+                </div>
+                <button type="button" id="sidebar-collapse-btn" class="icon-btn" title="Collapse or expand panel" aria-label="Collapse sidebar">☰</button>
+            </div>
+            <ul class="nav-list">
+                <li>
+                    <button type="button" class="nav-btn active" data-view="dashboard">
+                        <span class="nav-icon">🏠</span>
+                        <span class="nav-label">Dashboard</span>
+                    </button>
+                </li>
+                <li>
+                    <button type="button" class="nav-btn" data-view="settings">
+                        <span class="nav-icon">⚙️</span>
+                        <span class="nav-label">Settings</span>
+                    </button>
+                </li>
+                <li>
+                    <button type="button" class="nav-btn" data-view="logs">
+                        <span class="nav-icon">📜</span>
+                        <span class="nav-label">Live Logs</span>
+                    </button>
+                </li>
+                <li>
+                    <button type="button" class="nav-btn" data-view="raw">
+                        <span class="nav-icon">🔍</span>
+                        <span class="nav-label">Raw API</span>
+                    </button>
+                </li>
+            </ul>
+        </aside>
+
+        <!-- Main Workspace -->
+        <main class="main-content">
+            <!-- Compact Status Bar -->
+            <div class="topbar">
+                <div class="status-cluster">
+                    <span id="state-badge" class="badge {{ 'badge-success' if state == 'CONNECTED' else 'badge-warning' if state in ['WAITING_2FA', 'RATE_LIMITED', 'STARTING'] else 'badge-danger' }}">
+                        {{ state }}
+                    </span>
+                    <span id="mqtt-badge" class="badge {{ 'badge-success' if mqtt_connected else 'badge-neutral' }}">
+                        {{ 'MQTT Online' if mqtt_connected else 'MQTT Disconnected' }}
+                    </span>
+                    <span class="poll-stats">
+                        Polls — Hour: <strong id="polls-hour">{{ state_mgr.polls_hour | default(0) }} / {{ state_mgr.estimated_rate_limit | default('?') }}</strong>
+                        &nbsp;|&nbsp; Day: <strong id="polls-day">{{ state_mgr.polls_day | default(0) }}</strong>
+                    </span>
+                </div>
+                <form action="/force_update" method="post" data-ajax="true">
+                    <button type="submit" class="btn btn-outline">🔄 Force Update</button>
+                </form>
+            </div>
+
+            <!-- VIEW 1: DASHBOARD -->
+            <section id="view-dashboard" class="view-section active">
+                <!-- Missing Config Notice -->
+                <div id="banner-config" class="panel panel-accent-warn {{ '' if state == 'CONFIG_REQUIRED' else 'hidden' }}">
+                    <div class="panel-header-row">
+                        <h3 class="panel-title">⚙️ Initial Configuration Needed</h3>
+                        <button type="button" id="goto-settings-btn" class="btn btn-primary btn-sm">Open Settings</button>
+                    </div>
+                    <div class="muted">Configure your Sector Alarm email, password, Panel ID, and MQTT broker in Settings to start polling.</div>
+                </div>
+
+                <!-- 2FA Challenge Panel -->
+                <div id="banner-2fa" class="panel panel-accent-warn {{ '' if state == 'WAITING_2FA' else 'hidden' }}">
+                    <h3 class="panel-title">⚠️ Two-Factor Authentication Required</h3>
+                    <p class="muted" style="margin: 4px 0 10px;">Enter the verification code sent to your phone/email. Polling is paused until verified.</p>
+                    <form action="/submit_2fa" method="post" data-ajax="true" class="inline-form">
+                        <input type="text" name="code" class="form-input" placeholder="6-digit code" autocomplete="one-time-code" style="max-width: 180px;" required>
+                        <button type="submit" class="btn btn-warning">Verify Code</button>
+                    </form>
+                </div>
+
+                <!-- Login Error / Manual 2FA Trigger -->
+                <div id="banner-error" class="panel panel-accent-err {{ '' if state == 'ERROR' else 'hidden' }}">
+                    <div class="panel-header-row" style="margin-bottom: 0;">
+                        <div>
+                            <h3 class="panel-title">Authentication or Connection Error</h3>
+                            <div class="muted">Check credentials in Settings or manually request a new 2FA SMS code.</div>
+                        </div>
+                        <form action="/trigger_2fa" method="post" data-ajax="true">
+                            <button type="submit" class="btn btn-primary btn-sm">Trigger 2FA SMS</button>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- Disconnected / Rate-Limited Notice + Manual Status Override -->
+                <div id="banner-disconnected" class="{{ 'hidden' if state == 'CONNECTED' else '' }}">
+                    <div class="panel panel-accent-warn">
+                        <div class="panel-header-row" style="margin-bottom: 0;">
+                            <div>
+                                <strong>Bridge status: <span id="disconnected-state-label">{{ state }}</span>.</strong>
+                                <span class="muted">Showing last cached values. Next scheduled attempt: <span class="next-retry-time" data-ts="{{ data.next_retry or '' }}">—</span></span>
+                            </div>
+                            <form id="reset-wait-form" action="/reset_wait" method="post" data-ajax="true" class="{{ '' if state == 'RATE_LIMITED' else 'hidden' }}">
+                                <button type="submit" class="btn btn-warning btn-sm">Reset Wait Time</button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <div class="panel panel-accent-info">
+                        <div class="panel-header-row">
+                            <h3 class="panel-title">Manual MQTT Status Override</h3>
+                            <span class="muted">Force-publish alarm state to Home Assistant while offline/rate-limited</span>
+                        </div>
+                        <form action="/override_status" method="post" data-ajax="true" class="inline-form">
+                            <button type="submit" name="status" value="disarmed" class="btn btn-success btn-sm">Force Disarm</button>
+                            <button type="submit" name="status" value="partialarmed" class="btn btn-warning btn-sm">Force Arm (Home)</button>
+                            <button type="submit" name="status" value="armed" class="btn btn-danger btn-sm">Force Arm (Away)</button>
+                        </form>
+                    </div>
+                </div>
+
+                <!-- Alarm Status Card -->
+                <div id="alarm-card" class="panel {{ 'panel-accent-err' if data.status == 'armed' else 'panel-accent-ok' }}">
+                    <div class="alarm-row">
+                        <div>
+                            <div class="muted">Alarm State</div>
+                            <div id="alarm-status-text" class="alarm-state-value">{{ data.status }}</div>
+                        </div>
+                        <div class="muted" style="text-align: right;">
+                            <div>Last Update: <strong id="last-update-time" data-ts="{{ data.last_update or '' }}">—</strong></div>
+                            <div>Next Poll: <strong class="next-retry-time" data-ts="{{ data.next_retry or '' }}">—</strong></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Sensors Grid -->
+                <div id="sensor-grid" class="sensor-grid"></div>
+            </section>
+
+            <!-- VIEW 2: SETTINGS -->
+            <section id="view-settings" class="view-section">
+                <div class="panel">
+                    <div class="panel-header-row">
+                        <h3 class="panel-title">⚙️ Bridge Settings</h3>
+                        <span class="muted">Config file: <code>{{ config.config_filepath }}</code></span>
+                    </div>
+
+                    <form action="/save_config" method="post" data-ajax="true">
+                        <div class="form-grid">
+                            <div>
+                                <h4 class="panel-title" style="margin-bottom: 10px; color: var(--primary);">MQTT Broker</h4>
+                                <div class="field-group">
+                                    <label for="input-mqtt-broker">Broker Host / IP</label>
+                                    <input id="input-mqtt-broker" type="text" name="mqtt_broker" class="form-input" value="{{ config.mqtt_broker }}" required>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-mqtt-port">Port</label>
+                                    <input id="input-mqtt-port" type="number" name="mqtt_port" class="form-input" value="{{ config.mqtt_port }}" min="1" max="65535" required>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-mqtt-user">Username</label>
+                                    <input id="input-mqtt-user" type="text" name="mqtt_username" class="form-input" value="{{ config.mqtt_username }}" autocomplete="off">
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-mqtt-pwd">
+                                        <span>Password</span>
+                                        <span id="saved-mqtt-pwd" class="badge badge-success {{ '' if config.has_mqtt_password else 'hidden' }}">Saved</span>
+                                    </label>
+                                    <input id="input-mqtt-pwd" type="password" name="mqtt_password" class="form-input" value="" autocomplete="new-password" placeholder="{{ '•••••••• (saved — leave blank to keep)' if config.has_mqtt_password else '' }}">
+                                    <label class="checkbox-row">
+                                        <input type="checkbox" name="clear_mqtt_password" value="true">
+                                        <span>Clear saved MQTT password</span>
+                                    </label>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-mqtt-prefix">MQTT Topic Prefix</label>
+                                    <input id="input-mqtt-prefix" type="text" name="mqtt_prefix" class="form-input" value="{{ config.mqtt_prefix }}" required>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-disc-prefix">Home Assistant Discovery Prefix</label>
+                                    <input id="input-disc-prefix" type="text" name="discovery_prefix" class="form-input" value="{{ config.discovery_prefix }}" required>
+                                </div>
+                            </div>
+
+                            <div>
+                                <h4 class="panel-title" style="margin-bottom: 10px; color: var(--primary);">Sector Alarm & Polling</h4>
+                                <div class="field-group">
+                                    <label for="input-sector-email">Email</label>
+                                    <input id="input-sector-email" type="email" name="email" class="form-input" value="{{ config.email }}" required>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-sector-pwd">
+                                        <span>Password</span>
+                                        <span id="saved-sector-pwd" class="badge badge-success {{ '' if config.has_password else 'hidden' }}">Saved</span>
+                                    </label>
+                                    <input id="input-sector-pwd" type="password" name="password" class="form-input" value="" autocomplete="new-password" placeholder="{{ '•••••••• (saved — leave blank to keep)' if config.has_password else '' }}" {{ '' if config.has_password else 'required' }}>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-panel-id">Panel ID</label>
+                                    <input id="input-panel-id" type="text" name="panel_id" class="form-input" value="{{ config.panel_id }}" required>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-panel-code">
+                                        <span>Panel PIN Code (Optional, for MQTT arm/disarm)</span>
+                                        <span id="saved-panel-code" class="badge badge-success {{ '' if config.has_panel_code else 'hidden' }}">Saved</span>
+                                    </label>
+                                    <input id="input-panel-code" type="password" name="panel_code" class="form-input" value="" autocomplete="new-password" placeholder="{{ '•••••• (saved — leave blank to keep)' if config.has_panel_code else '' }}">
+                                    <label class="checkbox-row">
+                                        <input type="checkbox" name="clear_panel_code" value="true">
+                                        <span>Clear saved Panel PIN code</span>
+                                    </label>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-poll-interval">Polling Interval (Seconds)</label>
+                                    <input id="input-poll-interval" type="number" name="poll_interval" class="form-input" value="{{ config.poll_interval }}" min="10" required>
+                                </div>
+                                <div class="field-group">
+                                    <label for="input-rate-strategy">Rate Limit Strategy</label>
+                                    <select id="input-rate-strategy" name="rate_limit_strategy" class="form-select">
+                                        <option value="wait_next_hour" {% if config.rate_limit_strategy == 'wait_next_hour' or not config.rate_limit_strategy %}selected{% endif %}>Wait till next hour (Default)</option>
+                                        <option value="exponential_backoff" {% if config.rate_limit_strategy == 'exponential_backoff' %}selected{% endif %}>Increasing wait periods (Exponential Backoff)</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;">
+                            <button type="submit" class="btn btn-primary">Save Settings</button>
+                        </div>
+                    </form>
+
+                    <hr style="border: none; border-top: 1px solid var(--border); margin: 16px 0 12px;">
+                    <div class="panel-header-row" style="margin-bottom: 0;">
+                        <span class="muted">Need to force a fresh 2FA SMS login attempt?</span>
+                        <form action="/trigger_2fa" method="post" data-ajax="true">
+                            <button type="submit" class="btn btn-outline btn-sm">Trigger 2FA SMS</button>
+                        </form>
+                    </div>
+                </div>
+            </section>
+
+            <!-- VIEW 3: LIVE LOGS -->
+            <section id="view-logs" class="view-section">
+                <div class="panel">
+                    <div class="panel-header-row">
+                        <h3 class="panel-title">📜 Live Application Logs</h3>
+                        <button type="button" id="refresh-logs-btn" class="btn btn-outline btn-sm">Refresh</button>
+                    </div>
+                    <pre id="log-viewer" class="code-box">Loading logs...</pre>
+                </div>
+            </section>
+
+            <!-- VIEW 4: RAW API DATA -->
+            <section id="view-raw" class="view-section">
+                <div class="panel">
+                    <div class="panel-header-row">
+                        <h3 class="panel-title">🔍 Last Raw Sector Alarm API Payload</h3>
+                        <div class="inline-form">
+                            <button type="button" id="refresh-raw-cached-btn" class="btn btn-outline btn-sm">Show Cached</button>
+                            <button type="button" id="fetch-raw-live-btn" class="btn btn-primary btn-sm" title="Queries Sector Alarm directly (counts toward hourly API rate limit)">Fetch Live</button>
+                        </div>
+                    </div>
+                    <pre id="raw-api-viewer" class="code-box">{{ {'logs': data.get('raw_logs'), 'temps': data.get('raw_temps'), 'hums': data.get('raw_hums')} | tojson(indent=2) }}</pre>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Per-Sensor Raw JSON Modal -->
+    <div id="sensor-modal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="sensor-modal-title">
+        <div class="modal-card">
+            <div class="panel-header-row">
+                <h3 id="sensor-modal-title" class="panel-title">Device Raw Data</h3>
+                <button type="button" id="close-sensor-modal" class="btn btn-outline btn-sm">Close</button>
+            </div>
+            <pre id="sensor-raw-viewer" class="code-box"></pre>
+        </div>
+    </div>
+
+    <script>
+        window.__INITIAL_SENSORS__ = {{ (data.get('sensors') or []) | tojson }};
+        window.__INITIAL_ERROR__ = {{ state_mgr.get('last_error') | tojson }};
+    </script>
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
