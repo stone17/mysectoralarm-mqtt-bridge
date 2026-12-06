@@ -14,6 +14,7 @@ from app.backend.sector_client import RateLimitedError
 from app.backend.storage import (
     ConfigManager,
     StateManager,
+    format_rate_limit,
     resolve_config_path,
     resolve_state_path,
 )
@@ -38,6 +39,21 @@ def _wants_json(request: Request) -> bool:
     return "application/json" in accept or requested_with.lower() == "fetch"
 
 
+def _rate_limit_fields() -> dict[str, Any]:
+    known_hour = state_mgr.data.get("known_limit_hour")
+    known_day = state_mgr.data.get("known_limit_day")
+    max_safe_hour = int(state_mgr.data.get("max_safe_hour", 0))
+    max_safe_day = int(state_mgr.data.get("max_safe_day", 0))
+    return {
+        "rate_limit_hour": format_rate_limit(known_hour, max_safe_hour),
+        "rate_limit_day": format_rate_limit(known_day, max_safe_day),
+        "known_limit_hour": known_hour,
+        "known_limit_day": known_day,
+        "max_safe_hour": max_safe_hour,
+        "max_safe_day": max_safe_day,
+    }
+
+
 def _action_response(
     request: Request,
     ok: bool,
@@ -53,7 +69,7 @@ def _action_response(
                 "error": error,
                 "state": bridge.system_state,
                 "mqtt_connected": mqtt_handler.connected,
-                "max_calls_before_limit": state_mgr.data.get("max_calls_before_limit"),
+                **_rate_limit_fields(),
                 "config": cfg.public_dict(),
             },
             status_code=status_code if not ok else 200,
@@ -85,13 +101,14 @@ async def home(request: Request):
             "state": bridge.system_state,
             "mqtt_connected": mqtt_handler.connected,
             "state_mgr": state_mgr.data,
+            **_rate_limit_fields(),
         },
     )
 
 
 @app.get("/api/status")
 async def api_status():
-    max_calls = state_mgr.data.get("max_calls_before_limit")
+    rl_fields = _rate_limit_fields()
     return JSONResponse(
         {
             "state": bridge.system_state,
@@ -106,8 +123,8 @@ async def api_status():
             "sensors": bridge.latest_data.get("sensors", []),
             "polls_hour": state_mgr.data.get("polls_hour", 0),
             "polls_day": state_mgr.data.get("polls_day", 0),
-            "max_calls_before_limit": max_calls,
-            "estimated_rate_limit": max_calls if max_calls is not None else "?",
+            **rl_fields,
+            "estimated_rate_limit": rl_fields["rate_limit_hour"],
             "last_error": state_mgr.data.get("last_error"),
         }
     )
@@ -197,9 +214,9 @@ async def reset_wait(request: Request):
 
 @app.post("/reset_rate_limit")
 async def reset_rate_limit(request: Request):
-    logger.info("Manual Reset of Recorded Rate-Limit Ceiling Triggered.")
+    logger.info("Manual Reset of Recorded Rate-Limit Measurements Triggered.")
     bridge.reset_rate_limit()
-    return _action_response(request, True, message="Recorded rate-limit counter reset.")
+    return _action_response(request, True, message="Rate-limit measurements reset.")
 
 
 @app.post("/trigger_2fa")

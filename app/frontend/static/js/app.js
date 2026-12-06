@@ -3,8 +3,8 @@
 
     const DISMISSED_ERROR_KEY = "sector_bridge_dismissed_error_id";
     let sensorCache = Array.isArray(window.__INITIAL_SENSORS__) ? window.__INITIAL_SENSORS__ : [];
-    let observedMaxCalls = (typeof window.__INITIAL_MAX_CALLS__ === "number" && window.__INITIAL_MAX_CALLS__ > 0)
-        ? window.__INITIAL_MAX_CALLS__
+    let knownLimitHour = (typeof window.__INITIAL_KNOWN_LIMIT_HOUR__ === "number" && window.__INITIAL_KNOWN_LIMIT_HOUR__ > 0)
+        ? window.__INITIAL_KNOWN_LIMIT_HOUR__
         : null;
     let logsTimer = null;
     let lastLogText = null;
@@ -42,7 +42,7 @@
         const sensorCalls = sensorSec > 0 ? Math.max(1, Math.round((3600 / sensorSec) * 2)) : 0;
         const totalCalls = alarmCalls + sensorCalls;
 
-        const overLimit = observedMaxCalls !== null && totalCalls > observedMaxCalls;
+        const overLimit = knownLimitHour !== null && totalCalls > knownLimitHour;
         estimateBox.classList.toggle("budget-pill-warn", overLimit);
 
         let text =
@@ -51,23 +51,43 @@
             (sensorSec > 0 ? " + ~" + sensorCalls + " sensor calls" : ", sensors disabled") +
             ")";
         if (overLimit) {
-            text += " — exceeds observed limit (" + observedMaxCalls + ")";
+            text += " — exceeds observed limit (" + knownLimitHour + ")";
         }
         estimateBox.textContent = text;
     }
 
-    function syncMaxCallsDisplay(rawVal, pollsHour) {
-        observedMaxCalls = (typeof rawVal === "number" && rawVal > 0) ? rawVal : null;
-        const maxDisplay = observedMaxCalls !== null ? String(observedMaxCalls) : "?";
+    function syncRateLimitDisplay(payload) {
+        if (!payload) return;
+        if (payload.known_limit_hour !== undefined) {
+            knownLimitHour = (typeof payload.known_limit_hour === "number" && payload.known_limit_hour > 0)
+                ? payload.known_limit_hour
+                : null;
+        }
 
-        const pollsHourEl = document.getElementById("polls-hour");
-        if (pollsHourEl && pollsHour !== undefined) {
-            pollsHourEl.textContent = String(pollsHour ?? 0) + " / " + maxDisplay;
+        if (payload.polls_hour !== undefined) {
+            const pollsHourEl = document.getElementById("polls-hour");
+            if (pollsHourEl) pollsHourEl.textContent = String(payload.polls_hour ?? 0);
         }
-        const settingsMaxEl = document.getElementById("settings-max-calls");
-        if (settingsMaxEl) {
-            settingsMaxEl.textContent = maxDisplay;
+        if (payload.polls_day !== undefined) {
+            const pollsDayEl = document.getElementById("polls-day");
+            if (pollsDayEl) pollsDayEl.textContent = String(payload.polls_day ?? 0);
         }
+
+        if (payload.rate_limit_hour !== undefined) {
+            const rlHour = String(payload.rate_limit_hour || "?");
+            const topHourEl = document.getElementById("rate-limit-hour");
+            const setHourEl = document.getElementById("settings-rate-limit-hour");
+            if (topHourEl) topHourEl.textContent = rlHour;
+            if (setHourEl) setHourEl.textContent = rlHour;
+        }
+        if (payload.rate_limit_day !== undefined) {
+            const rlDay = String(payload.rate_limit_day || "?");
+            const topDayEl = document.getElementById("rate-limit-day");
+            const setDayEl = document.getElementById("settings-rate-limit-day");
+            if (topDayEl) topDayEl.textContent = rlDay;
+            if (setDayEl) setDayEl.textContent = rlDay;
+        }
+
         updateApiBudgetEstimate();
     }
 
@@ -288,15 +308,7 @@
             mqttBadge.className = payload.mqtt_connected ? "badge badge-success" : "badge badge-neutral";
         }
 
-        const rawMax = payload.max_calls_before_limit !== undefined
-            ? payload.max_calls_before_limit
-            : payload.estimated_rate_limit;
-        syncMaxCallsDisplay(rawMax, payload.polls_hour);
-
-        const pollsDayEl = document.getElementById("polls-day");
-        if (pollsDayEl) {
-            pollsDayEl.textContent = String(payload.polls_day ?? 0);
-        }
+        syncRateLimitDisplay(payload);
 
         const banner2fa = document.getElementById("banner-2fa");
         if (banner2fa) banner2fa.classList.toggle("hidden", payload.state !== "WAITING_2FA");
@@ -477,8 +489,8 @@
                         if (payload.config) {
                             updateSecretIndicators(payload.config);
                         }
-                        if (payload.max_calls_before_limit !== undefined) {
-                            syncMaxCallsDisplay(payload.max_calls_before_limit);
+                        if (payload.rate_limit_hour !== undefined) {
+                            syncRateLimitDisplay(payload);
                         }
                         const codeInput = form.querySelector("input[name='code']");
                         if (codeInput) codeInput.value = "";

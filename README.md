@@ -10,7 +10,7 @@ It includes a responsive **Web Dashboard** for configuration, live status monito
 * **Configurable Tiered Polling**: Separate fast **Alarm Status Interval** (1 API call, e.g. every `20–30s`) and slower **Sensor Polling Interval** (e.g. every `600s` / 10 min, or `0` to disable), with a live hourly API call estimator in Settings.
 * **MQTT Auto-Discovery**: Automatically registers Home Assistant entities for the Alarm Control Panel (including `changed_by` attributes), Last User sensor, Toggle Switch, Force Update button, Temperature/Humidity sensors, and Low Battery binary sensors.
 * **Responsive Web Dashboard**: Lean sidebar layout optimized for both desktop and mobile phones, featuring live DOM updates, **Live Logs**, **Raw API Data** inspection, and persistent dismissible error notifications.
-* **Resilient Rate Limiting**: Handles Sector Alarm HTTP 429 rate limits (`wait_next_hour` or `exponential_backoff`), tracks the highest hourly API call count reached before hitting the limit (resettable in Settings), and persists `next_retry` across container restarts.
+* **Resilient Rate Limiting**: Handles Sector Alarm HTTP 429 rate limits (`wait_next_hour` or `exponential_backoff`), tracks both safe lower-bound (`>n`) and exact (`N`) hourly/daily rate limits (resettable in Settings), and persists `next_retry` across container restarts.
 * **Manual Overrides**: Force-publish the alarm state to MQTT from the Web UI while rate-limited or offline.
 * **Encrypted Credential Storage**: Encrypts passwords, Panel PIN codes, and bearer tokens at rest using Fernet (`secrets.key`) and masks them in the UI.
 * **2FA Support**: Handles SMS/email verification codes directly in the Web UI, pausing background polls cleanly while waiting for input.

@@ -68,10 +68,14 @@
                     <span id="mqtt-badge" class="badge {{ 'badge-success' if mqtt_connected else 'badge-neutral' }}">
                         {{ 'MQTT Online' if mqtt_connected else 'MQTT Disconnected' }}
                     </span>
-                    {% set limit_display = state_mgr.max_calls_before_limit if state_mgr.max_calls_before_limit is not none else '?' %}
-                    <span class="poll-stats" title="Calls this hour / Highest calls reached before hitting rate limit">
-                        API Calls — Hour: <strong id="polls-hour">{{ state_mgr.polls_hour | default(0) }} / {{ limit_display }}</strong>
-                        &nbsp;|&nbsp; Day: <strong id="polls-day">{{ state_mgr.polls_day | default(0) }}</strong>
+                    <span class="poll-stats" title="Accepted API calls in the current clock hour">
+                        API Calls (Hour): <strong id="polls-hour">{{ state_mgr.polls_hour | default(0) }}</strong>
+                    </span>
+                    <span class="poll-stats" title="Accepted API calls today">
+                        API Calls (Day): <strong id="polls-day">{{ state_mgr.polls_day | default(0) }}</strong>
+                    </span>
+                    <span class="poll-stats" title="Observed rate limit (>n = proven safe lower bound, N = limit where HTTP 429 triggered)">
+                        Rate Limit (Hour / Day): <strong id="rate-limit-hour">{{ rate_limit_hour | default('?') }}</strong> / <strong id="rate-limit-day">{{ rate_limit_day | default('?') }}</strong>
                     </span>
                 </div>
                 <form action="/force_update" method="post" data-ajax="true">
@@ -249,9 +253,9 @@
                                 <div id="api-budget-estimate" class="budget-pill"></div>
                                 <div class="rate-limit-box">
                                     <span class="muted">
-                                        Highest calls before rate limit: <strong id="settings-max-calls">{{ limit_display }}</strong>
+                                        Rate Limit (Hour / Day): <strong id="settings-rate-limit-hour">{{ rate_limit_hour | default('?') }}</strong> / <strong id="settings-rate-limit-day">{{ rate_limit_day | default('?') }}</strong>
                                     </span>
-                                    <button type="submit" form="reset-rate-limit-form" class="btn btn-outline btn-sm" title="Reset recorded ceiling to measure again when rate limiting kicks in">Reset Counter</button>
+                                    <button type="submit" form="reset-rate-limit-form" class="btn btn-outline btn-sm" title="Reset recorded hourly and daily rate-limit measurements">Reset Limits</button>
                                 </div>
                                 <div class="field-group">
                                     <label for="input-rate-strategy">Rate Limit Strategy</label>
@@ -320,7 +324,7 @@
     <script>
         window.__INITIAL_SENSORS__ = {{ (data.get('sensors') or []) | tojson }};
         window.__INITIAL_ERROR__ = {{ state_mgr.get('last_error') | tojson }};
-        window.__INITIAL_MAX_CALLS__ = {{ state_mgr.get('max_calls_before_limit') | tojson }};
+        window.__INITIAL_KNOWN_LIMIT_HOUR__ = {{ state_mgr.get('known_limit_hour') | tojson }};
     </script>
     <script src="/static/js/app.js"></script>
 </body>

@@ -8,7 +8,7 @@ from app.backend.bridge import BridgeController
 from app.backend.mqtt_service import MqttHandler
 from app.backend.sector_client import RateLimitedError
 from app.backend.security import SecretCipher
-from app.backend.storage import ConfigManager, StateManager
+from app.backend.storage import ConfigManager, StateManager, format_rate_limit
 
 
 def _make_config(tmp_path: Path) -> ConfigManager:
@@ -197,7 +197,7 @@ async def test_bridge_tiered_polling_skips_sensors_until_interval_or_force(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_bridge_tracks_highest_calls_before_rate_limit_and_supports_reset(tmp_path: Path):
+async def test_bridge_tracks_lower_bound_and_exact_hourly_daily_limits_with_reset(tmp_path: Path):
     cfg = _make_config(tmp_path)
     cfg.data["sensor_poll_interval"] = 0
     cfg.save()
@@ -212,48 +212,55 @@ async def test_bridge_tracks_highest_calls_before_rate_limit_and_supports_reset(
     fake_api.reset_endpoint_cache = MagicMock()
     bridge.sector_api = fake_api
 
-    # 1. Normal CONNECTED polls when rate limit has never been hit keep max_calls_before_limit as None (?)
+    # 1. Running 72 calls without hitting rate limit proves limit is >72 (not '?')
     fake_api.get_logs = AsyncMock(return_value=[{"EventType": "disarmed"}])
     fake_api.consume_request_count = MagicMock(side_effect=[0, 72])
     assert await bridge._run_single_poll() == "CONNECTED"
     assert state_mgr.data["polls_hour"] == 72
-    assert state_mgr.data["max_calls_before_limit"] is None
+    assert format_rate_limit(state_mgr.data["known_limit_hour"], state_mgr.data["max_safe_hour"]) == ">72"
+    assert format_rate_limit(state_mgr.data["known_limit_day"], state_mgr.data["max_safe_day"]) == ">72"
 
-    # 2. Hitting HTTP 429 records the calls reached before the limit (75)
+    # 2. Hitting HTTP 429 at 75 calls locks in exact hourly limit '75', while daily stays '>75'
     fake_api.get_logs = AsyncMock(side_effect=RateLimitedError())
     fake_api.consume_request_count = MagicMock(side_effect=[0, 3])
     bridge.system_state = await bridge._run_single_poll()
     assert bridge.system_state == "RATE_LIMITED"
-    assert state_mgr.data["polls_hour"] == 75
-    assert state_mgr.data["max_calls_before_limit"] == 75
+    assert format_rate_limit(state_mgr.data["known_limit_hour"], state_mgr.data["max_safe_hour"]) == "75"
+    assert format_rate_limit(state_mgr.data["known_limit_day"], state_mgr.data["max_safe_day"]) == ">75"
 
-    # 3. Later hour hitting HTTP 429 at a lower partial count (15) MUST NOT overwrite 75 down to 15
+    # 3. Later partial hour hitting HTTP 429 at 15 calls MUST NOT overwrite 75 down to 15
     state_mgr.data["polls_hour"] = 0
     bridge.system_state = "CONNECTED"
     fake_api.consume_request_count = MagicMock(side_effect=[0, 15])
     bridge.system_state = await bridge._run_single_poll()
     assert bridge.system_state == "RATE_LIMITED"
-    assert state_mgr.data["polls_hour"] == 15
-    assert state_mgr.data["max_calls_before_limit"] == 75
+    assert format_rate_limit(state_mgr.data["known_limit_hour"], state_mgr.data["max_safe_hour"]) == "75"
+    assert format_rate_limit(state_mgr.data["known_limit_day"], state_mgr.data["max_safe_day"]) == ">90"
 
-    # 4. Resetting clears max_calls_before_limit to None, and a still-blocked 0-call retry keeps it None
-    bridge.reset_rate_limit()
-    assert StateManager(state_file).data["max_calls_before_limit"] is None
-
+    # 4. Still getting 429 at the start of a fresh clock hour (polls_hour == 0) records daily limit '90'
+    state_mgr.data["current_hour"] = "2000-01-01 00"
+    bridge.system_state = "CONNECTED"
     fake_api.consume_request_count = MagicMock(side_effect=[0, 0])
     bridge.system_state = await bridge._run_single_poll()
-    assert state_mgr.data["max_calls_before_limit"] is None
+    assert state_mgr.data["polls_hour"] == 0
+    assert format_rate_limit(state_mgr.data["known_limit_day"], state_mgr.data["max_safe_day"]) == "90"
 
-    # 5. If a partial hour first recorded 15, surpassing 15 in a clean CONNECTED hour advances the ceiling
+    # 5. Resetting clears both hourly and daily back to '?'
+    bridge.reset_rate_limit()
+    reloaded = StateManager(state_file)
+    assert format_rate_limit(reloaded.data["known_limit_hour"], reloaded.data["max_safe_hour"]) == "?"
+    assert format_rate_limit(reloaded.data["known_limit_day"], reloaded.data["max_safe_day"]) == "?"
+
+    # 6. If 15 was recorded as an exact limit and a clean hour surpasses it (64), it becomes '>64'
     state_mgr.data["polls_hour"] = 0
     bridge.system_state = "CONNECTED"
     fake_api.consume_request_count = MagicMock(side_effect=[0, 15])
     bridge.system_state = await bridge._run_single_poll()
-    assert state_mgr.data["max_calls_before_limit"] == 15
+    assert format_rate_limit(state_mgr.data["known_limit_hour"], state_mgr.data["max_safe_hour"]) == "15"
 
     state_mgr.data["polls_hour"] = 0
     fake_api.get_logs = AsyncMock(return_value=[{"EventType": "disarmed"}])
     fake_api.consume_request_count = MagicMock(side_effect=[0, 64])
     bridge.system_state = await bridge._run_single_poll()
     assert bridge.system_state == "CONNECTED"
-    assert state_mgr.data["max_calls_before_limit"] == 64
+    assert format_rate_limit(state_mgr.data["known_limit_hour"], state_mgr.data["max_safe_hour"]) == ">64"

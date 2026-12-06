@@ -6,7 +6,7 @@ import yaml
 from cryptography.fernet import Fernet
 
 from app.backend.security import SecretCipher, is_encrypted_value
-from app.backend.storage import ConfigManager, StateManager, resolve_config_path
+from app.backend.storage import ConfigManager, StateManager, format_rate_limit, resolve_config_path
 
 
 def test_secret_cipher_roundtrip_and_permissions(tmp_path: Path):
@@ -116,17 +116,26 @@ def test_state_manager_handles_corrupt_json_gracefully(tmp_path: Path):
     assert reloaded.data["latest_data"]["next_retry"] == 1700000000000
 
 
-def test_state_manager_retires_legacy_estimated_rate_limit_and_validates_max_calls(tmp_path: Path):
+def test_state_manager_migrates_safe_bounds_and_formats_rate_limits(tmp_path: Path):
     state_file = tmp_path / "state.json"
-    state_file.write_text('{"polls_hour": 10, "estimated_rate_limit": 15}', encoding="utf-8")
+    state_file.write_text('{"polls_hour": 10, "polls_day": 140, "estimated_rate_limit": 15}', encoding="utf-8")
 
     mgr = StateManager(state_file)
-    assert mgr.data["max_calls_before_limit"] is None
     assert "estimated_rate_limit" not in mgr.data
+    assert mgr.data["max_safe_hour"] == 10
+    assert mgr.data["max_safe_day"] == 140
+    assert mgr.data["known_limit_hour"] is None
+    assert mgr.data["known_limit_day"] is None
+    assert format_rate_limit(mgr.data["known_limit_hour"], mgr.data["max_safe_hour"]) == ">10"
+    assert format_rate_limit(mgr.data["known_limit_day"], mgr.data["max_safe_day"]) == ">140"
 
-    mgr.data["max_calls_before_limit"] = 82
+    mgr.data["known_limit_hour"] = 82
     mgr.save()
-    assert StateManager(state_file).data["max_calls_before_limit"] == 82
+    reloaded = StateManager(state_file)
+    assert reloaded.data["known_limit_hour"] == 82
+    assert format_rate_limit(reloaded.data["known_limit_hour"], reloaded.data["max_safe_hour"]) == "82"
 
-    state_file.write_text('{"max_calls_before_limit": "?"}', encoding="utf-8")
-    assert StateManager(state_file).data["max_calls_before_limit"] is None
+    state_file.write_text('{"max_safe_hour": 0, "known_limit_hour": "?"}', encoding="utf-8")
+    reset_mgr = StateManager(state_file)
+    assert reset_mgr.data["known_limit_hour"] is None
+    assert format_rate_limit(reset_mgr.data["known_limit_hour"], reset_mgr.data["max_safe_hour"]) == "?"

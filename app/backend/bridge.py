@@ -255,8 +255,11 @@ class BridgeController:
         self.wakeup_event.set()
 
     def reset_rate_limit(self) -> None:
-        """Clears the recorded rate-limit call ceiling so it can be measured again."""
-        self.state_mgr.data["max_calls_before_limit"] = None
+        """Clears recorded hourly and daily rate-limit measurements so they can be measured again."""
+        self.state_mgr.data["max_safe_hour"] = 0
+        self.state_mgr.data["max_safe_day"] = 0
+        self.state_mgr.data["known_limit_hour"] = None
+        self.state_mgr.data["known_limit_day"] = None
         self.state_mgr.save()
 
     def override_status(self, status: str) -> bool:
@@ -493,18 +496,42 @@ class BridgeController:
         hit_rate_limit: bool = False,
         was_already_rate_limited: bool = False,
     ) -> None:
-        """Updates hourly/daily counters and tracks the highest call count before hitting HTTP 429."""
+        """Updates hourly/daily counters and refines lower-bound (>n) or exact (N) rate limits."""
         self._increment_poll_counters(accepted_calls)
         polls_hour = int(self.state_mgr.data.get("polls_hour", 0))
-        current_max = self.state_mgr.data.get("max_calls_before_limit")
+        polls_day = int(self.state_mgr.data.get("polls_day", 0))
+
+        max_safe_hour = int(self.state_mgr.data.get("max_safe_hour", 0))
+        max_safe_day = int(self.state_mgr.data.get("max_safe_day", 0))
+        known_hour = self.state_mgr.data.get("known_limit_hour")
+        known_day = self.state_mgr.data.get("known_limit_day")
+
+        if accepted_calls > 0:
+            if polls_hour > max_safe_hour:
+                max_safe_hour = polls_hour
+                self.state_mgr.data["max_safe_hour"] = max_safe_hour
+            if polls_day > max_safe_day:
+                max_safe_day = polls_day
+                self.state_mgr.data["max_safe_day"] = max_safe_day
+
+            if not hit_rate_limit:
+                if isinstance(known_hour, int) and polls_hour > known_hour:
+                    known_hour = None
+                    self.state_mgr.data["known_limit_hour"] = None
+                if isinstance(known_day, int) and polls_day > known_day:
+                    known_day = None
+                    self.state_mgr.data["known_limit_day"] = None
 
         if hit_rate_limit:
-            if (not was_already_rate_limited or accepted_calls > 0) and polls_hour >= 1:
-                self.state_mgr.data["max_calls_before_limit"] = (
-                    max(current_max, polls_hour) if isinstance(current_max, int) else polls_hour
+            fresh_hit = (not was_already_rate_limited) or (accepted_calls > 0)
+            if fresh_hit and polls_hour >= 1 and polls_hour >= max_safe_hour:
+                self.state_mgr.data["known_limit_hour"] = (
+                    max(known_hour, polls_hour) if isinstance(known_hour, int) else polls_hour
                 )
-        elif isinstance(current_max, int) and polls_hour > current_max:
-            self.state_mgr.data["max_calls_before_limit"] = polls_hour
+            if polls_hour == 0 and polls_day >= 1 and polls_day >= max_safe_day:
+                self.state_mgr.data["known_limit_day"] = (
+                    max(known_day, polls_day) if isinstance(known_day, int) else polls_day
+                )
 
     def _should_poll_sensors(self, now_ms: int, force_sensors: bool) -> bool:
         sensor_interval = int(self.cfg.data.get("sensor_poll_interval", 600))

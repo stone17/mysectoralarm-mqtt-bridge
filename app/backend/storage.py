@@ -26,6 +26,25 @@ def _safe_int(value: Any, default: int, minimum: Optional[int] = None) -> int:
         return default
 
 
+def _safe_positive_or_none(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = int(value)
+        return parsed if parsed >= 1 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def format_rate_limit(known_limit: Optional[int], max_safe: int) -> str:
+    """Formats a rate limit as exact 'N' when hit, '>n' when lower bound is proven, else '?'."""
+    if isinstance(known_limit, int) and not isinstance(known_limit, bool) and known_limit >= 1:
+        return str(known_limit)
+    if isinstance(max_safe, int) and not isinstance(max_safe, bool) and max_safe >= 1:
+        return f">{max_safe}"
+    return "?"
+
+
 def _is_parent_writable(filepath: Path) -> bool:
     parent = filepath.resolve().parent
     check = parent
@@ -158,7 +177,10 @@ class StateManager(BaseFileStore):
             "polls_day": 0,
             "current_hour": "",
             "current_day": "",
-            "max_calls_before_limit": None,
+            "max_safe_hour": 0,
+            "max_safe_day": 0,
+            "known_limit_hour": None,
+            "known_limit_day": None,
             "last_error": None,
         }
         self.load()
@@ -179,15 +201,21 @@ class StateManager(BaseFileStore):
                     else:
                         self.data[key] = file_data[key]
 
-            raw_max = self.data.get("max_calls_before_limit")
-            if isinstance(raw_max, bool) or raw_max is None:
-                self.data["max_calls_before_limit"] = None
+            self.data["polls_hour"] = _safe_int(self.data.get("polls_hour", 0), 0, minimum=0)
+            self.data["polls_day"] = _safe_int(self.data.get("polls_day", 0), 0, minimum=0)
+
+            if "max_safe_hour" in file_data:
+                self.data["max_safe_hour"] = _safe_int(self.data.get("max_safe_hour", 0), 0, minimum=0)
             else:
-                try:
-                    parsed_max = int(raw_max)
-                    self.data["max_calls_before_limit"] = parsed_max if parsed_max >= 1 else None
-                except (TypeError, ValueError):
-                    self.data["max_calls_before_limit"] = None
+                self.data["max_safe_hour"] = self.data["polls_hour"]
+
+            if "max_safe_day" in file_data:
+                self.data["max_safe_day"] = _safe_int(self.data.get("max_safe_day", 0), 0, minimum=0)
+            else:
+                self.data["max_safe_day"] = self.data["polls_day"]
+
+            self.data["known_limit_hour"] = _safe_positive_or_none(self.data.get("known_limit_hour"))
+            self.data["known_limit_day"] = _safe_positive_or_none(self.data.get("known_limit_day"))
         except Exception as exc:
             _LOGGER.error(f"State Load Error ({self.filepath}): {exc}")
 

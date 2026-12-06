@@ -106,25 +106,37 @@ def test_web_ui_masks_secrets_and_preserves_blank_passwords(tmp_path: Path, monk
         assert "sensors" in status_json
         assert "changed_by" in status_json
         assert "last_sensor_update" in status_json
-        assert status_json["max_calls_before_limit"] is None
-        assert status_json["estimated_rate_limit"] == "?"
+        assert status_json["rate_limit_hour"] == "?"
+        assert status_json["rate_limit_day"] == "?"
+        assert 'id="polls-hour"' in html
+        assert 'id="polls-day"' in html
+        assert 'id="rate-limit-hour"' in html
+        assert 'id="rate-limit-day"' in html
         assert 'action="/reset_rate_limit"' in html
 
-        # Recorded ceiling appears in /api/status and can be reset via /reset_rate_limit
-        test_state.data["max_calls_before_limit"] = 84
+        # Proven safe bounds format as '>n'; exact hit formats as 'N'; /reset_rate_limit resets both
+        test_state.data["max_safe_hour"] = 72
+        test_state.data["max_safe_day"] = 480
         test_state.save()
+        bounds_json = client.get("/api/status").json()
+        assert bounds_json["rate_limit_hour"] == ">72"
+        assert bounds_json["rate_limit_day"] == ">480"
 
-        status_after = client.get("/api/status").json()
-        assert status_after["max_calls_before_limit"] == 84
-        assert status_after["estimated_rate_limit"] == 84
+        test_state.data["known_limit_hour"] = 84
+        test_state.save()
+        known_json = client.get("/api/status").json()
+        assert known_json["rate_limit_hour"] == "84"
+        assert known_json["rate_limit_day"] == ">480"
 
         reset_res = client.post("/reset_rate_limit", headers={"Accept": "application/json"})
         assert reset_res.status_code == 200
         reset_json = reset_res.json()
         assert reset_json["ok"] is True
-        assert reset_json["max_calls_before_limit"] is None
-        assert test_state.data["max_calls_before_limit"] is None
-        assert StateManager(tmp_path / "state.json").data["max_calls_before_limit"] is None
+        assert reset_json["rate_limit_hour"] == "?"
+        assert reset_json["rate_limit_day"] == "?"
+        reloaded_state = StateManager(tmp_path / "state.json")
+        assert reloaded_state.data["max_safe_hour"] == 0
+        assert reloaded_state.data["known_limit_hour"] is None
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node runtime not installed")
