@@ -7,6 +7,7 @@
         ? window.__INITIAL_MAX_CALLS__
         : null;
     let logsTimer = null;
+    let lastLogText = null;
 
     function formatTime(ts) {
         if (!ts) return "—";
@@ -149,8 +150,8 @@
             logsTimer = null;
         }
         if (targetView === "logs") {
-            fetchLogs();
-            logsTimer = setInterval(fetchLogs, 3000);
+            fetchLogs(lastLogText === null);
+            logsTimer = setInterval(function () { fetchLogs(false); }, 3000);
         } else if (targetView === "raw") {
             fetchRawApi(false);
         }
@@ -362,9 +363,10 @@
     }
 
     /* --- Logs & Raw API Viewers --- */
-    async function fetchLogs() {
+    async function fetchLogs(forceScrollBottom) {
         const viewer = document.getElementById("log-viewer");
         if (!viewer) return;
+        const forceBottom = forceScrollBottom === true;
         try {
             const res = await fetch("/api/logs?t=" + Date.now(), {
                 headers: { "Accept": "application/json" }
@@ -375,8 +377,26 @@
             }
             const data = await res.json();
             if (Array.isArray(data.logs)) {
-                viewer.textContent = data.logs.length ? data.logs.join("\n") : "No logs recorded yet.";
-                viewer.scrollTop = viewer.scrollHeight;
+                const nextText = data.logs.length ? data.logs.join("\n") : "No logs recorded yet.";
+                const isInitialLoad = lastLogText === null;
+                if (nextText === lastLogText) {
+                    if (forceBottom) {
+                        viewer.scrollTop = viewer.scrollHeight;
+                    }
+                    return;
+                }
+
+                const prevScrollTop = viewer.scrollTop;
+                const wasNearBottom = (viewer.scrollHeight - viewer.scrollTop - viewer.clientHeight) <= 24;
+
+                lastLogText = nextText;
+                viewer.textContent = nextText;
+
+                if (forceBottom || isInitialLoad || wasNearBottom) {
+                    viewer.scrollTop = viewer.scrollHeight;
+                } else {
+                    viewer.scrollTop = prevScrollTop;
+                }
             }
         } catch (err) {
             showToast("Could not load logs: " + err.message, "error");
@@ -499,7 +519,9 @@
         }
 
         const refreshLogsBtn = document.getElementById("refresh-logs-btn");
-        if (refreshLogsBtn) refreshLogsBtn.addEventListener("click", fetchLogs);
+        if (refreshLogsBtn) {
+            refreshLogsBtn.addEventListener("click", function () { return fetchLogs(false); });
+        }
 
         const refreshRawCachedBtn = document.getElementById("refresh-raw-cached-btn");
         if (refreshRawCachedBtn) {

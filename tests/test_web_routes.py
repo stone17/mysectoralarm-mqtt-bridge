@@ -1,7 +1,10 @@
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
+import pytest
 
 import app.main as main_mod
 from app.backend.security import SecretCipher
@@ -122,3 +125,76 @@ def test_web_ui_masks_secrets_and_preserves_blank_passwords(tmp_path: Path, monk
         assert reset_json["max_calls_before_limit"] is None
         assert test_state.data["max_calls_before_limit"] is None
         assert StateManager(tmp_path / "state.json").data["max_calls_before_limit"] is None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node runtime not installed")
+def test_log_viewer_preserves_scroll_position_when_scrolled_up():
+    app_js = Path(__file__).resolve().parent.parent / "app" / "frontend" / "static" / "js" / "app.js"
+    harness = f"""
+    const fs = require("fs");
+    let domReadyCb = null;
+    let refreshClickCb = null;
+    let textSetCount = 0;
+
+    const viewer = {{
+        _text: "Loading logs...",
+        scrollTop: 0,
+        scrollHeight: 400,
+        clientHeight: 200,
+        get textContent() {{ return this._text; }},
+        set textContent(v) {{
+            this._text = v;
+            textSetCount += 1;
+            this.scrollHeight = Math.max(400, v.split("\\n").length * 200);
+        }}
+    }};
+    const refreshBtn = {{
+        addEventListener(ev, cb) {{ if (ev === "click") refreshClickCb = cb; }}
+    }};
+
+    let currentLogs = ["line 1", "line 2"];
+    global.window = {{}};
+    global.sessionStorage = {{ getItem: () => null, setItem: () => {{}} }};
+    global.setInterval = () => 1;
+    global.clearInterval = () => {{}};
+    global.fetch = async () => ({{
+        ok: true,
+        json: async () => ({{ logs: currentLogs }})
+    }});
+    global.document = {{
+        addEventListener(ev, cb) {{ if (ev === "DOMContentLoaded") domReadyCb = cb; }},
+        getElementById(id) {{
+            if (id === "log-viewer") return viewer;
+            if (id === "refresh-logs-btn") return refreshBtn;
+            return null;
+        }},
+        querySelectorAll() {{ return []; }}
+    }};
+
+    eval(fs.readFileSync({str(app_js)!r}, "utf8"));
+    domReadyCb();
+
+    (async () => {{
+        // 1. Initial load (2 lines => scrollHeight 400) jumps to bottom
+        await refreshClickCb();
+        if (viewer.scrollTop !== 400 || textSetCount !== 1) process.exit(10);
+
+        // 2. User scrolls up; polling unchanged logs must neither scroll nor rewrite textContent
+        viewer.scrollTop = 40;
+        await refreshClickCb();
+        if (viewer.scrollTop !== 40 || textSetCount !== 1) process.exit(11);
+
+        // 3. New log arrives (3 lines => scrollHeight 600) while user is scrolled up: scrollTop stays at 40
+        currentLogs = ["line 1", "line 2", "line 3"];
+        await refreshClickCb();
+        if (viewer.scrollTop !== 40 || textSetCount !== 2) process.exit(12);
+
+        // 4. User returns to bottom (600 - 400 - 200 === 0); new log (4 lines => 800) auto-scrolls to 800
+        viewer.scrollTop = 400;
+        currentLogs = ["line 1", "line 2", "line 3", "line 4"];
+        await refreshClickCb();
+        if (viewer.scrollTop !== 800 || textSetCount !== 3) process.exit(13);
+    }})().catch(err => {{ console.error(err); process.exit(1); }});
+    """
+    proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"JS scroll regression failed (exit {proc.returncode}): {proc.stderr}"
