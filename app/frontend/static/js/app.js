@@ -3,6 +3,9 @@
 
     const DISMISSED_ERROR_KEY = "sector_bridge_dismissed_error_id";
     let sensorCache = Array.isArray(window.__INITIAL_SENSORS__) ? window.__INITIAL_SENSORS__ : [];
+    let observedMaxCalls = (typeof window.__INITIAL_MAX_CALLS__ === "number" && window.__INITIAL_MAX_CALLS__ > 0)
+        ? window.__INITIAL_MAX_CALLS__
+        : null;
     let logsTimer = null;
 
     function formatTime(ts) {
@@ -38,11 +41,33 @@
         const sensorCalls = sensorSec > 0 ? Math.max(1, Math.round((3600 / sensorSec) * 2)) : 0;
         const totalCalls = alarmCalls + sensorCalls;
 
-        estimateBox.textContent =
+        const overLimit = observedMaxCalls !== null && totalCalls > observedMaxCalls;
+        estimateBox.classList.toggle("budget-pill-warn", overLimit);
+
+        let text =
             "Estimated API usage: ~" + totalCalls + " calls/hour (" +
             alarmCalls + " alarm checks" +
             (sensorSec > 0 ? " + ~" + sensorCalls + " sensor calls" : ", sensors disabled") +
             ")";
+        if (overLimit) {
+            text += " — exceeds observed limit (" + observedMaxCalls + ")";
+        }
+        estimateBox.textContent = text;
+    }
+
+    function syncMaxCallsDisplay(rawVal, pollsHour) {
+        observedMaxCalls = (typeof rawVal === "number" && rawVal > 0) ? rawVal : null;
+        const maxDisplay = observedMaxCalls !== null ? String(observedMaxCalls) : "?";
+
+        const pollsHourEl = document.getElementById("polls-hour");
+        if (pollsHourEl && pollsHour !== undefined) {
+            pollsHourEl.textContent = String(pollsHour ?? 0) + " / " + maxDisplay;
+        }
+        const settingsMaxEl = document.getElementById("settings-max-calls");
+        if (settingsMaxEl) {
+            settingsMaxEl.textContent = maxDisplay;
+        }
+        updateApiBudgetEstimate();
     }
 
     /* --- Persistent Toast Notifications (Errors never auto-close; always have close X) --- */
@@ -262,10 +287,11 @@
             mqttBadge.className = payload.mqtt_connected ? "badge badge-success" : "badge badge-neutral";
         }
 
-        const pollsHourEl = document.getElementById("polls-hour");
-        if (pollsHourEl) {
-            pollsHourEl.textContent = String(payload.polls_hour ?? 0) + " / " + String(payload.estimated_rate_limit ?? "?");
-        }
+        const rawMax = payload.max_calls_before_limit !== undefined
+            ? payload.max_calls_before_limit
+            : payload.estimated_rate_limit;
+        syncMaxCallsDisplay(rawMax, payload.polls_hour);
+
         const pollsDayEl = document.getElementById("polls-day");
         if (pollsDayEl) {
             pollsDayEl.textContent = String(payload.polls_day ?? 0);
@@ -430,6 +456,9 @@
                         }
                         if (payload.config) {
                             updateSecretIndicators(payload.config);
+                        }
+                        if (payload.max_calls_before_limit !== undefined) {
+                            syncMaxCallsDisplay(payload.max_calls_before_limit);
                         }
                         const codeInput = form.querySelector("input[name='code']");
                         if (codeInput) codeInput.value = "";

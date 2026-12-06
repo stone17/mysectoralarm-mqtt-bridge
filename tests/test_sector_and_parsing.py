@@ -131,3 +131,44 @@ async def test_validate_2fa_never_logs_verification_code():
     joined_logs = "\n".join(memory_handler.logs)
     assert "654321" not in joined_logs
     assert "tok-xyz" not in joined_logs
+
+
+@pytest.mark.asyncio
+async def test_request_counter_excludes_429_responses():
+    api = SectorAlarmAPI("user@example.com", "secret", "12345", token="tok")
+
+    class FakeResp:
+        def __init__(self, status: int, body: str = "[]"):
+            self.status = status
+            self._body = body
+
+        async def text(self):
+            return self._body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    responses = [FakeResp(200, "[]"), FakeResp(200, "[]"), FakeResp(429, "")]
+
+    class FakeSession:
+        closed = False
+
+        def request(self, *args, **kwargs):
+            return responses.pop(0)
+
+        async def close(self):
+            pass
+
+    api.session = FakeSession()  # type: ignore[assignment]
+    assert await api.get_logs() == []
+    assert await api.get_logs() == []
+    with pytest.raises(RateLimitedError):
+        await api.get_logs()
+
+    # Only the 2 accepted calls should be counted; the 429 rejection itself is excluded
+    assert api.consume_request_count() == 2
+    assert api.consume_request_count() == 0
+    await api.close()

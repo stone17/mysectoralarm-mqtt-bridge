@@ -254,6 +254,11 @@ class BridgeController:
         self._manual_force_requested = True
         self.wakeup_event.set()
 
+    def reset_rate_limit(self) -> None:
+        """Clears the recorded rate-limit call ceiling so it can be measured again."""
+        self.state_mgr.data["max_calls_before_limit"] = None
+        self.state_mgr.save()
+
     def override_status(self, status: str) -> bool:
         if status not in ("armed", "partialarmed", "disarmed"):
             return False
@@ -293,9 +298,18 @@ class BridgeController:
 
         async with self._api_lock:
             api = self._ensure_api_locked()
+            was_rate_limited = self.system_state == "RATE_LIMITED"
+            self._consume_accepted_calls(api, fallback=0)
+            hit_rl = False
             try:
                 if not api.access_token:
                     login_res = await api.login(force=False)
+                    if login_res == "RATE_LIMITED":
+                        hit_rl = True
+                        self.system_state = "RATE_LIMITED"
+                        self.record_error(f"Rate-limited while logging in to execute '{mode}'.")
+                        self.wakeup_event.set()
+                        return
                     if login_res != "SUCCESS":
                         self.record_error(f"Cannot arm/disarm ({mode}): login returned {login_res}.")
                         return
@@ -324,8 +338,10 @@ class BridgeController:
 
                 self.wakeup_event.set()
             except RateLimitedError:
+                hit_rl = True
                 self.system_state = "RATE_LIMITED"
                 self.record_error(f"Rate-limited while attempting to execute '{mode}'.")
+                self.wakeup_event.set()
             except UnauthorizedError:
                 self.cfg.clear_secret("token")
                 self.cfg.save()
@@ -334,6 +350,15 @@ class BridgeController:
             except Exception as exc:
                 _LOGGER.error(f"Arm/Disarm command error ({mode}): {exc}")
                 self.record_error(f"Arm/Disarm error: {exc}")
+            finally:
+                accepted = self._consume_accepted_calls(api, fallback=0)
+                if accepted > 0 or hit_rl:
+                    self.record_api_activity(
+                        accepted,
+                        hit_rate_limit=hit_rl,
+                        was_already_rate_limited=was_rate_limited,
+                    )
+                    self.state_mgr.save()
 
     async def trigger_2fa(self) -> str:
         if not self.cfg.data.get("email") or not self.cfg.data.get("password") or not self.cfg.data.get("panel_id"):
@@ -343,46 +368,77 @@ class BridgeController:
 
         async with self._api_lock:
             api = self._ensure_api_locked()
-            res = await api.login(force=True)
-            _LOGGER.debug(f"Manual 2FA Trigger Result: {res}")
+            was_rate_limited = self.system_state == "RATE_LIMITED"
+            self._consume_accepted_calls(api, fallback=0)
+            res = "FAILED"
+            try:
+                res = await api.login(force=True)
+                _LOGGER.debug(f"Manual 2FA Trigger Result: {res}")
 
-            if res == "2FA_REQUIRED":
-                self.system_state = "WAITING_2FA"
-                self.latest_data["next_retry"] = None
-                self.state_mgr.save()
-            elif res == "SUCCESS":
-                self.system_state = "CONNECTED"
-                self.cfg.data["token"] = api.access_token or ""
-                self.cfg.save()
-                self.clear_error()
-                self.mqtt.publish_discovery(force=True)
-                self.wakeup_event.set()
-            elif res == "RATE_LIMITED":
-                self.system_state = "RATE_LIMITED"
-                self.record_error("Sector Alarm rate-limited the manual login attempt (HTTP 429).")
-                self.wakeup_event.set()
-            else:
-                self.system_state = "ERROR"
-                self.record_error(api.last_error or "Manual login / 2FA trigger failed.")
+                if res == "2FA_REQUIRED":
+                    self.system_state = "WAITING_2FA"
+                    self.latest_data["next_retry"] = None
+                    self.state_mgr.save()
+                elif res == "SUCCESS":
+                    self.system_state = "CONNECTED"
+                    self.cfg.data["token"] = api.access_token or ""
+                    self.cfg.save()
+                    self.clear_error()
+                    self.mqtt.publish_discovery(force=True)
+                    self.wakeup_event.set()
+                elif res == "RATE_LIMITED":
+                    self.system_state = "RATE_LIMITED"
+                    self.record_error("Sector Alarm rate-limited the manual login attempt (HTTP 429).")
+                    self.wakeup_event.set()
+                else:
+                    self.system_state = "ERROR"
+                    self.record_error(api.last_error or "Manual login / 2FA trigger failed.")
 
-            return res
+                return res
+            finally:
+                accepted = self._consume_accepted_calls(api, fallback=0)
+                hit_rl = res == "RATE_LIMITED"
+                if accepted > 0 or hit_rl:
+                    self.record_api_activity(
+                        accepted,
+                        hit_rate_limit=hit_rl,
+                        was_already_rate_limited=was_rate_limited,
+                    )
+                    self.state_mgr.save()
 
     async def submit_2fa(self, code: str) -> bool:
         async with self._api_lock:
             api = self._ensure_api_locked()
-            success = await api.validate_2fa(code)
-            if success:
-                self.system_state = "CONNECTED"
-                self.cfg.data["token"] = api.access_token or ""
-                self.cfg.save()
-                self.clear_error()
-                self.mqtt.publish_discovery(force=True)
-                self._manual_force_requested = True
-                self.wakeup_event.set()
-                return True
+            was_rate_limited = self.system_state == "RATE_LIMITED"
+            self._consume_accepted_calls(api, fallback=0)
+            hit_rl = False
+            try:
+                success = await api.validate_2fa(code)
+                if success:
+                    self.system_state = "CONNECTED"
+                    self.cfg.data["token"] = api.access_token or ""
+                    self.cfg.save()
+                    self.clear_error()
+                    self.mqtt.publish_discovery(force=True)
+                    self._manual_force_requested = True
+                    self.wakeup_event.set()
+                    return True
 
-            self.record_error(api.last_error or "Invalid or expired 2FA code.")
-            return False
+                if "429" in str(api.last_error or ""):
+                    hit_rl = True
+                    self.system_state = "RATE_LIMITED"
+                    self.wakeup_event.set()
+                self.record_error(api.last_error or "Invalid or expired 2FA code.")
+                return False
+            finally:
+                accepted = self._consume_accepted_calls(api, fallback=0)
+                if accepted > 0 or hit_rl:
+                    self.record_api_activity(
+                        accepted,
+                        hit_rate_limit=hit_rl,
+                        was_already_rate_limited=was_rate_limited,
+                    )
+                    self.state_mgr.save()
 
     async def apply_config_update(self, sector_changed: bool, mqtt_changed: bool) -> None:
         if mqtt_changed:
@@ -403,6 +459,15 @@ class BridgeController:
 
         self.wakeup_event.set()
 
+    @staticmethod
+    def _consume_accepted_calls(api: Any, fallback: int = 0) -> int:
+        consume_fn = getattr(api, "consume_request_count", None)
+        if callable(consume_fn):
+            raw_cnt = consume_fn()
+            if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool) and raw_cnt >= 0:
+                return raw_cnt
+        return fallback
+
     def _increment_poll_counters(self, request_count: int = 1) -> None:
         now_dt = datetime.datetime.now()
         current_hour_str = now_dt.strftime("%Y-%m-%d %H")
@@ -415,10 +480,31 @@ class BridgeController:
             self.state_mgr.data["current_day"] = current_day_str
             self.state_mgr.data["polls_day"] = 0
 
-        delta = max(1, int(request_count))
-        self.state_mgr.data["polls_hour"] = int(self.state_mgr.data.get("polls_hour", 0)) + delta
-        self.state_mgr.data["polls_day"] = int(self.state_mgr.data.get("polls_day", 0)) + delta
+        delta = max(0, int(request_count))
+        if delta > 0:
+            self.state_mgr.data["polls_hour"] = int(self.state_mgr.data.get("polls_hour", 0)) + delta
+            self.state_mgr.data["polls_day"] = int(self.state_mgr.data.get("polls_day", 0)) + delta
         self.state_mgr.data["last_poll_try"] = int(time.time() * 1000)
+
+    def record_api_activity(
+        self,
+        accepted_calls: int,
+        *,
+        hit_rate_limit: bool = False,
+        was_already_rate_limited: bool = False,
+    ) -> None:
+        """Updates hourly/daily counters and tracks the highest call count before hitting HTTP 429."""
+        self._increment_poll_counters(accepted_calls)
+        polls_hour = int(self.state_mgr.data.get("polls_hour", 0))
+        current_max = self.state_mgr.data.get("max_calls_before_limit")
+
+        if hit_rate_limit:
+            if (not was_already_rate_limited or accepted_calls > 0) and polls_hour >= 1:
+                self.state_mgr.data["max_calls_before_limit"] = (
+                    max(current_max, polls_hour) if isinstance(current_max, int) else polls_hour
+                )
+        elif isinstance(current_max, int) and polls_hour > current_max:
+            self.state_mgr.data["max_calls_before_limit"] = polls_hour
 
     def _should_poll_sensors(self, now_ms: int, force_sensors: bool) -> bool:
         sensor_interval = int(self.cfg.data.get("sensor_poll_interval", 600))
@@ -446,21 +532,15 @@ class BridgeController:
         """Executes one authenticated poll cycle under _api_lock. Returns resulting system_state."""
         async with self._api_lock:
             api = self._ensure_api_locked()
+            was_rate_limited = self.system_state == "RATE_LIMITED"
             force_this_cycle = self._manual_force_requested
             if force_this_cycle:
                 api.reset_endpoint_cache()
                 self._manual_force_requested = False
 
-            consume_fn = getattr(api, "consume_request_count", None)
-            if callable(consume_fn):
-                consume_fn()
-
+            self._consume_accepted_calls(api, fallback=0)
             self.latest_data["next_retry"] = None
-
-            def _finalize_counters() -> None:
-                raw_cnt = consume_fn() if callable(consume_fn) else 1
-                req_cnt = raw_cnt if isinstance(raw_cnt, int) and raw_cnt >= 1 else 1
-                self._increment_poll_counters(req_cnt)
+            result_state = "ERROR"
 
             try:
                 # 1. Authenticate only if we do not already hold an access token
@@ -472,13 +552,16 @@ class BridgeController:
                         self.mqtt.publish_discovery()
                     elif login_res == "2FA_REQUIRED":
                         _LOGGER.warning("Polling paused: 2FA verification required.")
-                        return "WAITING_2FA"
+                        result_state = "WAITING_2FA"
+                        return result_state
                     elif login_res == "RATE_LIMITED":
                         self.record_error("Sector Alarm API rate limit reached during login.")
-                        return "RATE_LIMITED"
+                        result_state = "RATE_LIMITED"
+                        return result_state
                     else:
                         self.record_error(api.last_error or "Failed to log in to Sector Alarm.")
-                        return "ERROR"
+                        result_state = "ERROR"
+                        return result_state
 
                 # 2. Fast Tier: Always fetch logs for alarm status + who armed/disarmed
                 try:
@@ -493,15 +576,18 @@ class BridgeController:
                         logs = await api.get_logs()
                     elif login_res == "2FA_REQUIRED":
                         self.cfg.save()
-                        return "WAITING_2FA"
+                        result_state = "WAITING_2FA"
+                        return result_state
                     elif login_res == "RATE_LIMITED":
                         self.cfg.save()
                         self.record_error("Rate-limited while refreshing expired token.")
-                        return "RATE_LIMITED"
+                        result_state = "RATE_LIMITED"
+                        return result_state
                     else:
                         self.cfg.save()
                         self.record_error(api.last_error or "Re-authentication failed.")
-                        return "ERROR"
+                        result_state = "ERROR"
+                        return result_state
 
                 if logs is not None:
                     prev_status = str(self.latest_data.get("status") or "Unknown")
@@ -576,22 +662,34 @@ class BridgeController:
 
                 if logs is None and (not polled_sensors or (temps is None and hums is None)):
                     self.record_error(api.last_error or "Sector Alarm status request failed.")
-                    return "ERROR"
+                    result_state = "ERROR"
+                    return result_state
 
                 self.latest_data["last_update"] = now_ms
                 self.state_mgr.data["backoff_multiplier"] = 1
                 self.clear_error()
-                return "CONNECTED"
+                result_state = "CONNECTED"
+                return result_state
 
             except RateLimitedError:
                 self.record_error("Sector Alarm API rate limit reached (HTTP 429).")
-                return "RATE_LIMITED"
+                result_state = "RATE_LIMITED"
+                return result_state
             except Exception as exc:
                 _LOGGER.error(f"Unexpected poll error: {exc}")
                 self.record_error(f"Polling error: {exc}")
-                return "ERROR"
+                result_state = "ERROR"
+                return result_state
             finally:
-                _finalize_counters()
+                accepted = self._consume_accepted_calls(
+                    api,
+                    fallback=1 if result_state == "CONNECTED" else 0,
+                )
+                self.record_api_activity(
+                    accepted,
+                    hit_rate_limit=(result_state == "RATE_LIMITED"),
+                    was_already_rate_limited=was_rate_limited,
+                )
                 self.state_mgr.save()
 
     async def poll_loop(self) -> None:
@@ -629,7 +727,6 @@ class BridgeController:
                         if not self._running:
                             break
 
-                prev_state = self.system_state
                 self.system_state = await self._run_single_poll()
 
                 if self.system_state == "WAITING_2FA":
@@ -642,10 +739,6 @@ class BridgeController:
                 if self.system_state == "CONNECTED":
                     sleep_time = float(interval)
                 elif self.system_state == "RATE_LIMITED":
-                    # Only capture estimated_rate_limit on transition into RATE_LIMITED
-                    if prev_state != "RATE_LIMITED" and int(self.state_mgr.data.get("polls_hour", 0)) > 1:
-                        self.state_mgr.data["estimated_rate_limit"] = self.state_mgr.data["polls_hour"]
-
                     strategy = self.cfg.data.get("rate_limit_strategy", "wait_next_hour")
                     if strategy == "wait_next_hour":
                         now_s = time.time()

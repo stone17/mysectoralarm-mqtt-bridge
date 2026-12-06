@@ -103,3 +103,22 @@ def test_web_ui_masks_secrets_and_preserves_blank_passwords(tmp_path: Path, monk
         assert "sensors" in status_json
         assert "changed_by" in status_json
         assert "last_sensor_update" in status_json
+        assert status_json["max_calls_before_limit"] is None
+        assert status_json["estimated_rate_limit"] == "?"
+        assert 'action="/reset_rate_limit"' in html
+
+        # Recorded ceiling appears in /api/status and can be reset via /reset_rate_limit
+        test_state.data["max_calls_before_limit"] = 84
+        test_state.save()
+
+        status_after = client.get("/api/status").json()
+        assert status_after["max_calls_before_limit"] == 84
+        assert status_after["estimated_rate_limit"] == 84
+
+        reset_res = client.post("/reset_rate_limit", headers={"Accept": "application/json"})
+        assert reset_res.status_code == 200
+        reset_json = reset_res.json()
+        assert reset_json["ok"] is True
+        assert reset_json["max_calls_before_limit"] is None
+        assert test_state.data["max_calls_before_limit"] is None
+        assert StateManager(tmp_path / "state.json").data["max_calls_before_limit"] is None

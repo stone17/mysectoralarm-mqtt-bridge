@@ -10,6 +10,7 @@ from fastapi.templating import Jinja2Templates
 from app.backend.bridge import BridgeController
 from app.backend.logging_handler import configure_logging, logger, memory_handler
 from app.backend.mqtt_service import MqttHandler
+from app.backend.sector_client import RateLimitedError
 from app.backend.storage import (
     ConfigManager,
     StateManager,
@@ -52,6 +53,7 @@ def _action_response(
                 "error": error,
                 "state": bridge.system_state,
                 "mqtt_connected": mqtt_handler.connected,
+                "max_calls_before_limit": state_mgr.data.get("max_calls_before_limit"),
                 "config": cfg.public_dict(),
             },
             status_code=status_code if not ok else 200,
@@ -89,6 +91,7 @@ async def home(request: Request):
 
 @app.get("/api/status")
 async def api_status():
+    max_calls = state_mgr.data.get("max_calls_before_limit")
     return JSONResponse(
         {
             "state": bridge.system_state,
@@ -103,7 +106,8 @@ async def api_status():
             "sensors": bridge.latest_data.get("sensors", []),
             "polls_hour": state_mgr.data.get("polls_hour", 0),
             "polls_day": state_mgr.data.get("polls_day", 0),
-            "estimated_rate_limit": state_mgr.data.get("estimated_rate_limit", "?"),
+            "max_calls_before_limit": max_calls,
+            "estimated_rate_limit": max_calls if max_calls is not None else "?",
             "last_error": state_mgr.data.get("last_error"),
         }
     )
@@ -130,13 +134,13 @@ async def api_debug_raw(live: bool = Query(False)):
     async with bridge._api_lock:
         if not bridge.sector_api or not bridge.sector_api.access_token:
             return JSONResponse({"error": "Not connected to Sector Alarm."}, status_code=400)
+        was_rate_limited = bridge.system_state == "RATE_LIMITED"
+        bridge._consume_accepted_calls(bridge.sector_api, fallback=0)
+        hit_rl = False
         try:
-            bridge.sector_api.consume_request_count()
             logs = await bridge.sector_api.get_logs()
             temps = await bridge.sector_api.get_temperatures()
             hums = await bridge.sector_api.get_humidity()
-            bridge._increment_poll_counters(max(1, bridge.sector_api.consume_request_count()))
-            state_mgr.save()
             return JSONResponse(
                 {
                     "cached": False,
@@ -145,9 +149,24 @@ async def api_debug_raw(live: bool = Query(False)):
                     "hums": hums,
                 }
             )
+        except RateLimitedError:
+            hit_rl = True
+            bridge.system_state = "RATE_LIMITED"
+            bridge.record_error("Sector Alarm API rate limit reached during live raw fetch (HTTP 429).")
+            bridge.wakeup_event.set()
+            return JSONResponse({"error": "Sector Alarm rate limit reached (HTTP 429)."}, status_code=429)
         except Exception as exc:
             logger.error(f"Live debug_raw error: {exc}")
             return JSONResponse({"error": str(exc)}, status_code=502)
+        finally:
+            accepted = bridge._consume_accepted_calls(bridge.sector_api, fallback=0)
+            if accepted > 0 or hit_rl:
+                bridge.record_api_activity(
+                    accepted,
+                    hit_rate_limit=hit_rl,
+                    was_already_rate_limited=was_rate_limited,
+                )
+                state_mgr.save()
 
 
 @app.post("/override_status")
@@ -174,6 +193,13 @@ async def reset_wait(request: Request):
     logger.info("Manual Reset Wait Triggered.")
     bridge.reset_wait()
     return _action_response(request, True, message="Rate-limit wait timer reset.")
+
+
+@app.post("/reset_rate_limit")
+async def reset_rate_limit(request: Request):
+    logger.info("Manual Reset of Recorded Rate-Limit Ceiling Triggered.")
+    bridge.reset_rate_limit()
+    return _action_response(request, True, message="Recorded rate-limit counter reset.")
 
 
 @app.post("/trigger_2fa")

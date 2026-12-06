@@ -128,10 +128,16 @@ class SectorAlarmAPI:
         try:
             _LOGGER.debug(f"POST {url}")
             assert self.session is not None
-            self._pending_request_count += 1
             async with request_timeout(15):
                 async with self.session.post(url, json=payload) as response:
                     _LOGGER.debug(f"Login Response Status: {response.status}")
+
+                    if response.status == 429:
+                        self.last_error = "Login rate-limited by Sector Alarm (HTTP 429)."
+                        _LOGGER.warning(self.last_error)
+                        return "RATE_LIMITED"
+
+                    self._pending_request_count += 1
 
                     if response.status == 200:
                         data = await response.json(content_type=None)
@@ -156,11 +162,6 @@ class SectorAlarmAPI:
                         self.last_error = "Login unauthorized (HTTP 401). Verify password or trigger 2FA."
                         _LOGGER.error(self.last_error)
                         return "FAILED"
-
-                    if response.status == 429:
-                        self.last_error = "Login rate-limited by Sector Alarm (HTTP 429)."
-                        _LOGGER.warning(self.last_error)
-                        return "RATE_LIMITED"
 
                     body_preview = (await response.text())[:300]
                     self.last_error = f"Login failed with HTTP {response.status}."
@@ -191,10 +192,16 @@ class SectorAlarmAPI:
 
         try:
             assert self.session is not None
-            self._pending_request_count += 1
             async with request_timeout(15):
                 async with self.session.post(url, json=payload) as response:
                     _LOGGER.debug(f"Validate 2FA Status: {response.status}")
+                    if response.status == 429:
+                        self.last_error = "2FA verification rate-limited (HTTP 429)."
+                        _LOGGER.warning(self.last_error)
+                        return False
+
+                    self._pending_request_count += 1
+
                     if response.status == 200:
                         data = await response.json(content_type=None)
                         token = data.get("AuthorizationToken") if isinstance(data, dict) else None
@@ -205,11 +212,6 @@ class SectorAlarmAPI:
                             return True
                         self.last_error = "2FA response succeeded without returning a token."
                         _LOGGER.error(self.last_error)
-                        return False
-
-                    if response.status == 429:
-                        self.last_error = "2FA verification rate-limited (HTTP 429)."
-                        _LOGGER.warning(self.last_error)
                         return False
 
                     body_preview = (await response.text())[:300]
@@ -324,7 +326,6 @@ class SectorAlarmAPI:
         await self.ensure_session()
         assert self.session is not None
         try:
-            self._pending_request_count += 1
             async with request_timeout(20):
                 req_kwargs: dict[str, Any] = {"headers": self.headers}
                 if payload is not None:
@@ -332,6 +333,12 @@ class SectorAlarmAPI:
 
                 async with self.session.request(method, url, **req_kwargs) as resp:
                     status = resp.status
+                    if status == 429:
+                        _LOGGER.warning(f"{method} {url} failed: 429 Rate Limited")
+                        raise RateLimitedError()
+
+                    self._pending_request_count += 1
+
                     if status == 200:
                         text = await resp.text()
                         if not text.strip():
@@ -344,10 +351,6 @@ class SectorAlarmAPI:
 
                     if status == 204:
                         return True, status
-
-                    if status == 429:
-                        _LOGGER.warning(f"{method} {url} failed: 429 Rate Limited")
-                        raise RateLimitedError()
 
                     if status in (401, 403):
                         _LOGGER.warning(f"{method} {url} failed: {status} Unauthorized")

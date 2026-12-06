@@ -114,3 +114,19 @@ def test_state_manager_handles_corrupt_json_gracefully(tmp_path: Path):
 
     reloaded = StateManager(state_file)
     assert reloaded.data["latest_data"]["next_retry"] == 1700000000000
+
+
+def test_state_manager_retires_legacy_estimated_rate_limit_and_validates_max_calls(tmp_path: Path):
+    state_file = tmp_path / "state.json"
+    state_file.write_text('{"polls_hour": 10, "estimated_rate_limit": 15}', encoding="utf-8")
+
+    mgr = StateManager(state_file)
+    assert mgr.data["max_calls_before_limit"] is None
+    assert "estimated_rate_limit" not in mgr.data
+
+    mgr.data["max_calls_before_limit"] = 82
+    mgr.save()
+    assert StateManager(state_file).data["max_calls_before_limit"] == 82
+
+    state_file.write_text('{"max_calls_before_limit": "?"}', encoding="utf-8")
+    assert StateManager(state_file).data["max_calls_before_limit"] is None

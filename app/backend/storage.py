@@ -158,7 +158,7 @@ class StateManager(BaseFileStore):
             "polls_day": 0,
             "current_hour": "",
             "current_day": "",
-            "estimated_rate_limit": "?",
+            "max_calls_before_limit": None,
             "last_error": None,
         }
         self.load()
@@ -178,6 +178,16 @@ class StateManager(BaseFileStore):
                         self.data["latest_data"].update(file_data[key])
                     else:
                         self.data[key] = file_data[key]
+
+            raw_max = self.data.get("max_calls_before_limit")
+            if isinstance(raw_max, bool) or raw_max is None:
+                self.data["max_calls_before_limit"] = None
+            else:
+                try:
+                    parsed_max = int(raw_max)
+                    self.data["max_calls_before_limit"] = parsed_max if parsed_max >= 1 else None
+                except (TypeError, ValueError):
+                    self.data["max_calls_before_limit"] = None
         except Exception as exc:
             _LOGGER.error(f"State Load Error ({self.filepath}): {exc}")
 

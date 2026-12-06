@@ -68,8 +68,9 @@
                     <span id="mqtt-badge" class="badge {{ 'badge-success' if mqtt_connected else 'badge-neutral' }}">
                         {{ 'MQTT Online' if mqtt_connected else 'MQTT Disconnected' }}
                     </span>
-                    <span class="poll-stats">
-                        API Calls — Hour: <strong id="polls-hour">{{ state_mgr.polls_hour | default(0) }} / {{ state_mgr.estimated_rate_limit | default('?') }}</strong>
+                    {% set limit_display = state_mgr.max_calls_before_limit if state_mgr.max_calls_before_limit is not none else '?' %}
+                    <span class="poll-stats" title="Calls this hour / Highest calls reached before hitting rate limit">
+                        API Calls — Hour: <strong id="polls-hour">{{ state_mgr.polls_hour | default(0) }} / {{ limit_display }}</strong>
                         &nbsp;|&nbsp; Day: <strong id="polls-day">{{ state_mgr.polls_day | default(0) }}</strong>
                     </span>
                 </div>
@@ -246,6 +247,12 @@
                                     <span class="field-hint">Slower check for temperatures, humidity &amp; battery (e.g. 600 = 10 min, 0 = disable).</span>
                                 </div>
                                 <div id="api-budget-estimate" class="budget-pill"></div>
+                                <div class="rate-limit-box">
+                                    <span class="muted">
+                                        Highest calls before rate limit: <strong id="settings-max-calls">{{ limit_display }}</strong>
+                                    </span>
+                                    <button type="submit" form="reset-rate-limit-form" class="btn btn-outline btn-sm" title="Reset recorded ceiling to measure again when rate limiting kicks in">Reset Counter</button>
+                                </div>
                                 <div class="field-group">
                                     <label for="input-rate-strategy">Rate Limit Strategy</label>
                                     <select id="input-rate-strategy" name="rate_limit_strategy" class="form-select">
@@ -260,6 +267,7 @@
                             <button type="submit" class="btn btn-primary">Save Settings</button>
                         </div>
                     </form>
+                    <form id="reset-rate-limit-form" action="/reset_rate_limit" method="post" data-ajax="true"></form>
 
                     <hr style="border: none; border-top: 1px solid var(--border); margin: 16px 0 12px;">
                     <div class="panel-header-row" style="margin-bottom: 0;">
@@ -312,6 +320,7 @@
     <script>
         window.__INITIAL_SENSORS__ = {{ (data.get('sensors') or []) | tojson }};
         window.__INITIAL_ERROR__ = {{ state_mgr.get('last_error') | tojson }};
+        window.__INITIAL_MAX_CALLS__ = {{ state_mgr.get('max_calls_before_limit') | tojson }};
     </script>
     <script src="/static/js/app.js"></script>
 </body>

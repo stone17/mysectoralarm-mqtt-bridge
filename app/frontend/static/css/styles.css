@@ -349,13 +349,32 @@ body {
 
 .budget-pill {
     margin-top: 6px;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
     padding: 7px 10px;
     border-radius: 6px;
     background: #eff6ff;
     border: 1px solid #bfdbfe;
     color: #1e40af;
     font-size: 12px;
+}
+
+.budget-pill-warn {
+    background: #fffbeb;
+    border-color: #fde68a;
+    color: #92400e;
+}
+
+.rate-limit-box {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: #f9fafb;
+    border: 1px solid var(--border);
 }
 
 .sensor-grid {
