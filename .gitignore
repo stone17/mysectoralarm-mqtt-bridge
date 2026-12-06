@@ -3,6 +3,7 @@ sector_config.yaml
 config/
 *.yaml
 !docker-compose.yaml
+agent.md
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
